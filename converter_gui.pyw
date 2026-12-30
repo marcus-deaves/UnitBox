@@ -150,6 +150,11 @@ ENG_ABOUT = {
     "Energy": "Joules, kilowatt-hours, calories and BTU.",
     "Force": "Newtons, kilonewtons and pounds-force.",
     "Angle": "Degrees, radians and full revolutions.",
+    "Area": "Floor space, land and plots — square metres to acres and hectares.",
+    "Data Storage": "Bytes and bits, decimal (KB, MB) and binary (KiB, MiB) side by side.",
+    "Density": "How heavy a volume is — water is 1,000 kg/m³, or 1 g/cm³.",
+    "Flow Rate": "Pumps, taps and ventilation — litres per second to CFM.",
+    "Frequency": "Hertz to gigahertz, plus revolutions per minute.",
     "Temperature": "Celsius, Fahrenheit and kelvin — offset scales, handled exactly.",
     PAIR_CATEGORY: "The two classic pairs: metres as feet and inches, "
                    "kilograms as stone and pounds.",
@@ -176,6 +181,9 @@ class ConverterApp(ctk.CTk):
         self._rates_fetching = False
         self._persist_after = None
         self._pending_summary = None
+        self._currency_names = None
+        self._last_table_names = []
+        self._last_table_texts = None
         self._last_log_sig = None
         self._slider_pairs = []
         self._quick_win = None
@@ -606,6 +614,16 @@ class ConverterApp(ctk.CTk):
             hover_color=self.accent_press, text_color="white",
             font=self.font_label, command=self.copy_result)
         self.copy_button.pack(side="right")
+        self.copy_all_button = ctk.CTkButton(
+            self.controls, text="Copy All", width=92, height=34,
+            corner_radius=9, fg_color=CONTROL, hover_color="#48484a",
+            text_color=TEXT, font=self.font_label, command=self.copy_all)
+        self.copy_all_button.pack(side="right", padx=(0, 8))
+        ctk.CTkButton(
+            self.controls, text="Reset", width=70, height=34,
+            corner_radius=9, fg_color=CONTROL, hover_color="#48484a",
+            text_color=TEXT, font=self.font_label,
+            command=self.reset_current).pack(side="right", padx=(0, 8))
         self.pin_button = ctk.CTkButton(
             self.controls, text="☆ Pin", width=84, height=34,
             corner_radius=9, fg_color=CONTROL, hover_color="#48484a",
@@ -715,9 +733,11 @@ class ConverterApp(ctk.CTk):
         if self.mode == "Engineering":
             names = self._table_names()
         elif self.mode == "Money" and self.selection == CURRENCY_ITEM:
-            names = ["Rate", "Inverse rate", "You have", "Converted"]
+            names = self._currency_names or \
+                ["Rate", "Inverse rate", "You have", "Converted"]
         else:
             names = MODE_BOOKS[self.mode][self.selection]["rows"]
+        self._last_table_names = names
         self.table_title.configure(
             text="ALL UNITS" if self.mode == "Engineering" else "BREAKDOWN")
         half = (len(names) + 1) // 2
@@ -879,6 +899,42 @@ class ConverterApp(ctk.CTk):
             self.clipboard_append(f"{text} {unit}".strip())
             self.copy_button.configure(text="Copied ✓")
             self.after(1200, lambda: self.copy_button.configure(text="Copy Result"))
+
+    def copy_all(self):
+        """Copy the whole calculation: inputs, result and breakdown."""
+        text = self.readout.cget("text")
+        if not text or text == "—":
+            return
+        lines = [f"{self.selection} · {self.mode}"]
+        snapshot = self._snapshot_inputs() or {}
+        for key, value in snapshot.items():
+            if value not in ("", None):
+                lines.append(f"{key}: {value}")
+        unit = self.readout_unit_label.cget("text")
+        lines.append(f"Result: {text} {unit}".strip())
+        note = self.note_label.cget("text")
+        if note:
+            lines.append(note)
+        texts = self._last_table_texts
+        if self._last_table_names and texts:
+            pairs = [f"{name}: {value}" for name, value
+                     in zip(self._last_table_names, texts)
+                     if value and value != "—"]
+            if pairs:
+                lines.append("")
+                lines.extend(pairs)
+        self.clipboard_clear()
+        self.clipboard_append("\n".join(lines))
+        self.copy_all_button.configure(text="Copied ✓")
+        self.after(1200, lambda: self.copy_all_button.configure(
+            text="Copy All"))
+
+    def reset_current(self):
+        """Forget this item's remembered inputs and rebuild it fresh."""
+        self.saved_inputs.pop(self._inputs_key(), None)
+        self._last_log_sig = None
+        self.build_panel()
+        self.update_result()
 
     def _on_resize(self, event):
         if event.widget is not self:
@@ -1324,19 +1380,35 @@ class ConverterApp(ctk.CTk):
                 for unit in UNITS[category]]
 
     def _set_table(self, texts):
+        self._last_table_texts = texts
         for i, label in enumerate(self.table_labels):
             label.configure(text=texts[i] if texts and i < len(texts) else "—")
 
 
     # --- currency -------------------------------------------------------------
 
+    def _currency_options(self):
+        """Every cached currency once rates exist; the short list before."""
+        if self.rates_cache and self.rates_cache.get("rates"):
+            return sorted(self.rates_cache["rates"])
+        return CURRENCIES
+
+    def _swap_currencies(self):
+        source, target = self.cur_from.get(), self.cur_to.get()
+        self.cur_from.set(target)
+        self.cur_to.set(source)
+        self.update_result()
+
     def _build_currency_panel(self):
         self.cur_amount = self._entry(self.panel, 0, "Amount")
         self.entries.append(self.cur_amount)
-        self.cur_from = self._picker_row(self.panel, 1, "From", CURRENCIES,
-                                         default_index=0)
-        self.cur_to = self._picker_row(self.panel, 2, "To", CURRENCIES,
-                                       default_index=1)
+        options = self._currency_options()
+        self.cur_from = self._picker_row(
+            self.panel, 1, "From", options,
+            default_index=options.index("GBP") if "GBP" in options else 0)
+        self.cur_to = self._picker_row(
+            self.panel, 2, "To", options,
+            default_index=options.index("USD") if "USD" in options else 1)
         self.cur_custom = self._entry(self.panel, 3, "Custom rate (optional)")
         self.entries.append(self.cur_custom)
         row = ctk.CTkFrame(self.panel, fg_color="transparent")
@@ -1347,6 +1419,12 @@ class ConverterApp(ctk.CTk):
                       font=self.font_label,
                       command=lambda: self._fetch_rates(manual=True)).pack(
                           side="left")
+        ctk.CTkButton(row, text="Swap ⇅", width=92, height=32,
+                      corner_radius=8, fg_color=CONTROL,
+                      hover_color="#48484a", text_color=TEXT,
+                      font=self.font_label,
+                      command=self._swap_currencies).pack(
+                          side="left", padx=(8, 0))
         self.cur_status = ctk.CTkLabel(row, text="", font=self.font_note,
                                        text_color=FAINT)
         self.cur_status.pack(side="left", padx=(12, 0))
@@ -1421,6 +1499,9 @@ class ConverterApp(ctk.CTk):
             self.readout_unit_label.configure(text="")
             self.note_label.configure(
                 text="Enter an amount — rates download once, then work offline.")
+            if self._currency_names is not None:
+                self._currency_names = None
+                self._rebuild_table_rows()
             self._set_table(None)
             self._set_chart(None)
             if amount is not None and self.rates_cache is None:
@@ -1433,9 +1514,27 @@ class ConverterApp(ctk.CTk):
             f"rates as of {datetime.fromtimestamp(self.rates_cache['fetched']).strftime('%d %b %H:%M')}"
         self.note_label.configure(
             text=f"1 {source} = {rate:,.6g} {target} · {origin}")
-        self._set_table([f"{rate:,.6g}", f"{1 / rate:,.6g}",
-                         f"{amount:,.2f} {source}",
-                         f"{result:,.2f} {target}"])
+        # with live rates the breakdown becomes a major-currencies table
+        majors = None
+        if custom is None and self.rates_cache:
+            rates = self.rates_cache["rates"]
+            majors = [code for code in
+                      ("USD", "EUR", "GBP", "JPY", "CAD", "AUD", "CHF", "CNY")
+                      if code != source and code in rates]
+        if majors:
+            if self._currency_names != majors:
+                self._currency_names = majors
+                self._rebuild_table_rows()
+            rates = self.rates_cache["rates"]
+            self._set_table([f"{amount / rates[source] * rates[code]:,.2f}"
+                             for code in majors])
+        else:
+            if self._currency_names is not None:
+                self._currency_names = None
+                self._rebuild_table_rows()
+            self._set_table([f"{rate:,.6g}", f"{1 / rate:,.6g}",
+                             f"{amount:,.2f} {source}",
+                             f"{result:,.2f} {target}"])
         self._set_chart(None)
         self._schedule_persist(
             f"{amount:g} {source} → {result:,.2f} {target}")

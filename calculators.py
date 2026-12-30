@@ -1142,38 +1142,63 @@ KITCHEN_CALCULATORS = {
 
 # --- Maths ---
 
-def _statistics(v, fmt):
-    import math
-    raw = v["Numbers"]
+def _parse_numbers(raw):
+    import re as _re
     if not raw:
         return None
     try:
-        nums = [float(x) for x in raw.replace(";", ",").split(",") if x.strip()]
+        nums = [float(x) for x in _re.split(r"[\s,;]+", raw.strip()) if x]
     except ValueError:
         return None
+    return nums or None
+
+
+def _statistics(v, fmt):
+    import math
+    import statistics as _st
+    nums = _parse_numbers(v["Numbers"])
     if not nums:
         return None
     n = len(nums)
     mean = sum(nums) / n
     ordered = sorted(nums)
     median = ordered[n // 2] if n % 2 else (ordered[n // 2 - 1] + ordered[n // 2]) / 2
+    try:
+        mode_text = fmt(_st.mode(nums))
+    except _st.StatisticsError:
+        mode_text = "—"
     var = sum((x - mean) ** 2 for x in nums) / n
-    rows = [fmt(mean), fmt(median), fmt(min(nums)), fmt(max(nums)),
-            fmt(max(nums) - min(nums)), fmt(math.sqrt(var)), fmt(var),
+    sample_sd = _st.stdev(nums) if n >= 2 else 0.0
+    if n >= 4:
+        q1, _med, q3 = _st.quantiles(nums, n=4, method="exclusive")
+        q1_text, q3_text, iqr_text = fmt(q1), fmt(q3), fmt(q3 - q1)
+    else:
+        q1_text = q3_text = iqr_text = "—"
+    rows = [fmt(mean), fmt(median), mode_text, fmt(min(nums)),
+            fmt(max(nums)), fmt(max(nums) - min(nums)), fmt(sample_sd),
+            fmt(math.sqrt(var)), q1_text, q3_text, iqr_text,
             str(n), fmt(sum(nums))]
-    return fmt(mean), "mean", rows, "Standard deviation here is the population (÷n) version"
+    return fmt(mean), "mean", rows, \
+        "Sample std dev divides by n−1 (a sample); population by n (the full set)"
 
 
 def _statistics_chart(v):
-    raw = v["Numbers"]
-    if not raw:
+    nums = _parse_numbers(v["Numbers"])
+    if not nums:
         return None
-    try:
-        nums = [float(x) for x in raw.replace(";", ",").split(",") if x.strip()]
-    except ValueError:
-        return None
-    if not nums or len(nums) > 14:
-        return None
+    if len(nums) > 14:
+        # too many bars to read: bin into an 8-bin histogram
+        lo, hi = min(nums), max(nums)
+        if hi == lo:
+            return None
+        width = (hi - lo) / 8
+        counts = [0] * 8
+        for x in nums:
+            counts[min(7, int((x - lo) / width))] += 1
+        return {"type": "bars", "unit": "",
+                "items": [(f"{lo + i * width:g}–{lo + (i + 1) * width:g}",
+                           count, "accent")
+                          for i, count in enumerate(counts)]}
     return {"type": "bars", "unit": "",
             "items": [(f"#{i + 1}", x, "accent") for i, x in enumerate(nums)]}
 
@@ -1219,8 +1244,10 @@ def _quadratic(v, fmt):
     vertex_x = -b / (2 * a)
     vertex_y = a * vertex_x ** 2 + b * vertex_x + c
     if disc < 0:
-        roots = "No real roots"
-        headline = "No real roots"
+        real = -b / (2 * a)
+        imag = math.sqrt(-disc) / abs(2 * a)
+        roots = f"x = {real:.4g} ± {imag:.4g}i"
+        headline = roots
     elif disc == 0:
         roots = f"x = {-b / (2 * a):.4g}"
         headline = roots
@@ -1261,13 +1288,16 @@ def _pythagoras(v, fmt):
 MATHS_CALCULATORS = {
     "Statistics": {
         "fields": [text("Numbers")],
-        "rows": ["Mean", "Median", "Minimum", "Maximum", "Range",
-                 "Std deviation", "Variance", "Count", "Sum"],
+        "rows": ["Mean", "Median", "Mode", "Minimum", "Maximum", "Range",
+                 "Std dev (sample)", "Std dev (population)", "Q1", "Q3",
+                 "IQR", "Count", "Sum"],
         "compute": _statistics,
         "chart": _statistics_chart,
-        "about": "Mean, median, spread and standard deviation for a list of "
-                 "numbers — paste them comma-separated, e.g. lab results. "
-                 "The chart shows up to 14 values.",
+        "about": "Mean, median, mode, quartiles and both standard "
+                 "deviations for a list of numbers — paste them separated "
+                 "by commas, spaces or new lines (a column copied from a "
+                 "spreadsheet works). Over 14 values the chart bins them "
+                 "into a histogram.",
     },
     "Ratio": {
         "fields": [num("First value (A)"), num("Second value (B)"),
@@ -1675,24 +1705,40 @@ def _vat(v, fmt):
             f"VAT at {rate:g}%.")
 
 
-def _unit_price(v, fmt):
-    price, size = v["Price (£)"], v["Size"]
+def _pack_rates(price, size, unit):
+    """(per 100 base units, per 1000, kind) for one pack, or None.
+    kind keeps weights, volumes and item counts from being compared
+    against each other."""
     if price is None or size is None or size <= 0:
         return None
-    unit = v["Size unit"]
     if unit == "items":
         per = price / size
-        return (f"£{per:,.2f}", "per item",
-                ["—", "—", "—", f"£{per:,.2f}"],
-                "Cost of each individual item.")
+        return per * 100, per * 1000, "items"
     base = size * (1000 if unit in ("kilograms (kg)", "litres (L)") else 1)
-    per_100 = price / base * 100
-    per_1000 = price / base * 1000
-    per_1 = price / base
-    big_label = "kg" if "gram" in unit or "kilo" in unit else "litre"
-    return (f"£{per_100:,.2f}", f"per 100 {'g' if big_label == 'kg' else 'ml'}",
-            [f"£{per_100:,.2f}", f"£{per_1000:,.2f}", f"£{per_1:,.4f}", "—"],
-            f"The supermarket shelf-edge comparison: price per {big_label}.")
+    kind = "weight" if "gram" in unit or "kilo" in unit else "volume"
+    return price / base * 100, price / base * 1000, kind
+
+
+def _unit_price(v, fmt):
+    a = _pack_rates(v["Price (£)"], v["Size"], v["Size unit"])
+    if a is None:
+        return None
+    b = _pack_rates(v["Pack B price (£)"], v["Pack B size"],
+                    v["Pack B unit"])
+    unit = v["Size unit"]
+    per_word = {"weight": "g", "volume": "ml", "items": "items"}[a[2]]
+    rows = [f"£{a[0]:,.2f}", f"£{a[1]:,.2f}", "—", "—", "—", "—"]
+    note = "The supermarket shelf-edge comparison — add Pack B to compare two packs."
+    if b is not None and b[2] == a[2]:
+        rows[2], rows[3] = f"£{b[0]:,.2f}", f"£{b[1]:,.2f}"
+        cheaper = "Pack A" if a[1] <= b[1] else "Pack B"
+        saving = abs(a[1] - b[1]) / max(a[1], b[1]) * 100
+        rows[4] = cheaper
+        rows[5] = f"{saving:.1f}% cheaper per 1,000"
+        note = f"{cheaper} wins — the per-1,000 rate is the fair comparison."
+    elif b is not None:
+        note = "Pack B uses a different kind of unit (weight vs volume vs items) — can't compare."
+    return (f"£{a[0]:,.2f}", f"per 100 {per_word}", rows, note)
 
 
 MONEY_CALCULATORS["Mortgage"] = {
@@ -1718,11 +1764,18 @@ MONEY_CALCULATORS["Unit Price"] = {
     "fields": [num("Price (£)"), num("Size"),
                choice("Size unit", ["grams (g)", "kilograms (kg)",
                                     "millilitres (ml)", "litres (L)", "items"],
-                      "grams (g)")],
-    "rows": ["Per 100 g / ml", "Per kg / litre", "Per g / ml", "Per item"],
+                      "grams (g)"),
+               num("Pack B price (£)", optional=True),
+               num("Pack B size", optional=True),
+               choice("Pack B unit", ["grams (g)", "kilograms (kg)",
+                                      "millilitres (ml)", "litres (L)",
+                                      "items"], "grams (g)")],
+    "rows": ["A · per 100", "A · per 1,000", "B · per 100", "B · per 1,000",
+             "Cheaper pack", "Saving"],
     "compute": _unit_price,
     "about": "Price per 100 g, per kilo or per item — the fair way to "
-             "compare pack sizes.",
+             "compare pack sizes. Fill in Pack B as well and it calls the "
+             "winner and the saving.",
 }
 
 
@@ -2117,3 +2170,476 @@ SLIDERS = {
     ("VAT", "Rate (%)"): (0, 30, 0.5),
     ("CAGR", "Years"): (1, 40, 1),
 }
+
+
+# ------------------------------------------------------- roadmap additions
+# From the second audit's roadmap: UK-focused money tools, more charts,
+# and the most useful missing calculators in each mode.
+
+def _take_home(v, fmt):
+    salary = v["Gross salary (£)"]
+    pension_pct = v["Pension (%)"] or 0
+    plan = v["Student loan"]
+    if not salary or salary <= 0 or pension_pct < 0 or pension_pct > 100:
+        return None
+    pension = salary * pension_pct / 100
+    pay = salary - pension  # salary-sacrifice style: before tax and NI
+    allowance = 12570.0
+    if pay > 100000:
+        allowance = max(0.0, 12570.0 - (pay - 100000) / 2)
+    taxable = max(0.0, pay - allowance)
+    tax = min(taxable, 37700) * 0.20
+    limit_40 = 125140 - allowance
+    if taxable > 37700:
+        tax += (min(taxable, limit_40) - 37700) * 0.40
+    if taxable > limit_40:
+        tax += (taxable - limit_40) * 0.45
+    ni = 0.0
+    if pay > 12570:
+        ni += (min(pay, 50270) - 12570) * 0.08
+    if pay > 50270:
+        ni += (pay - 50270) * 0.02
+    loan = 0.0
+    thresholds = {"Plan 1": (24990, 0.09), "Plan 2": (28470, 0.09),
+                  "Plan 4": (31395, 0.09), "Postgraduate": (21000, 0.06)}
+    if plan in thresholds:
+        threshold, rate = thresholds[plan]
+        loan = max(0.0, pay - threshold) * rate
+    net = pay - tax - ni - loan
+    rows = [money(salary), money(pension), money(tax), money(ni),
+            money(loan), money(net), money(net / 12),
+            f"{net / salary * 100:.1f}%"]
+    return money(net / 12), "per month", rows, \
+        "England, Wales & NI rates for 2025/26 · pension as salary sacrifice"
+
+
+def _stamp_duty(v, fmt):
+    price = v["Property price (£)"]
+    if not price or price <= 0:
+        return None
+
+    def tax_on(bands):
+        tax, prev = 0.0, 0.0
+        for limit, rate in bands:
+            if price > prev:
+                tax += (min(price, limit) - prev) * rate
+            prev = limit
+        return tax
+
+    standard = [(125000, 0.0), (250000, 0.02), (925000, 0.05),
+                (1500000, 0.10), (float("inf"), 0.12)]
+    tax = tax_on(standard)
+    relief = "standard rates"
+    if v["Buyer"] == "First-time buyer" and price <= 500000:
+        tax = tax_on([(300000, 0.0), (500000, 0.05), (float("inf"), 0.05)])
+        relief = "first-time buyer relief"
+    rows = [money(tax), f"{tax / price * 100:.2f}%", money(price)]
+    return money(tax), "due", rows, \
+        f"England & Northern Ireland residential SDLT, {relief} (April 2025 bands)"
+
+
+def _break_even(v, fmt):
+    import math
+    fixed = v["Fixed costs (£)"]
+    price = v["Price per unit (£)"]
+    variable = v["Variable cost per unit (£)"]
+    if None in (fixed, price, variable) or price <= variable or fixed < 0:
+        return None
+    contribution = price - variable
+    units = math.ceil(fixed / contribution)
+    rows = [f"{units:,}", money(units * price), money(contribution),
+            f"{contribution / price * 100:.1f}%"]
+    return f"{units:,}", "units", rows, \
+        "Sell this many before the first penny of profit"
+
+
+def _credit_card(v, fmt):
+    balance = v["Balance (£)"]
+    apr = v["APR (%)"]
+    payment = v["Monthly payment (£)"]
+    if not balance or apr is None or not payment or balance <= 0 \
+            or payment <= 0 or apr < 0:
+        return None
+    i = apr / 100 / 12
+    if payment <= balance * i:
+        return None  # payment doesn't cover the first month's interest
+    months, total_interest, total_paid, bal = 0, 0.0, 0.0, balance
+    while bal > 0 and months < 1200:
+        interest = bal * i
+        due = min(payment, bal + interest)
+        total_interest += interest
+        total_paid += due
+        bal = bal + interest - due
+        months += 1
+    if months >= 1200:
+        return None
+    rows = [f"{months}", money(total_interest), money(total_paid),
+            f"{months // 12} years {months % 12} months"]
+    return f"{months}", "months", rows, \
+        "Fixed payment each month — paying more early saves the most interest"
+
+
+def _plate_loader(v, fmt):
+    target = v["Target weight (kg)"]
+    bar = float(v["Bar"].split()[0])
+    if not target or target <= bar:
+        return None
+    # work in quarter-kilos so the greedy split is exact
+    per_side_q = round((target - bar) / 2 / 0.25)
+    plates_q = [100, 80, 60, 40, 20, 10, 5, 2, 1]  # 25 kg down to 0.25 kg
+    used, remaining = [], per_side_q
+    for plate in plates_q:
+        count, remaining = divmod(remaining, plate)
+        if count:
+            used.append((plate / 4, count))
+    loaded_q = round(bar / 0.25) + 2 * (per_side_q - remaining)
+    loaded = loaded_q / 4
+    plates_text = " + ".join(f"{p:g}" + (f" ×{c}" if c > 1 else "")
+                             for p, c in used) or "bar only"
+    rows = [plates_text, f"{loaded:g} kg", f"{loaded - target:+g} kg",
+            f"{sum(c for _p, c in used)} per side"]
+    return plates_text, "per side", rows, \
+        "Standard plates, heaviest first — the same plate twice means a pair"
+
+
+def _sleep_cycle(v, fmt):
+    import re as _re
+    import datetime as _d
+    match = _re.fullmatch(r"(\d{1,2}):(\d{2})", (v["Time (HH:MM)"] or "").strip())
+    if not match:
+        return None
+    hour, minute = int(match.group(1)), int(match.group(2))
+    if hour > 23 or minute > 59:
+        return None
+    base = _d.datetime(2000, 1, 2, hour, minute)
+    rows = []
+    for cycles in (6, 5, 4):
+        delta = _d.timedelta(minutes=cycles * 90 + 15)
+        moment = base - delta if v["Calculate"] == "I need to wake at" \
+            else base + delta
+        rows.append(moment.strftime("%H:%M"))
+    rows.append("15 min allowed to fall asleep")
+    label = "in bed by" if v["Calculate"] == "I need to wake at" else "wake at"
+    return rows[0], label, rows, \
+        "Sleep runs in ~90-minute cycles — waking at a cycle boundary feels easier"
+
+
+def _base_convert(v, fmt):
+    raw = (v["Value"] or "").strip().replace(" ", "")
+    base = {"Binary (2)": 2, "Octal (8)": 8, "Decimal (10)": 10,
+            "Hexadecimal (16)": 16}[v["From base"]]
+    lowered = raw.lower()
+    for prefix in ("0x", "0b", "0o"):
+        if lowered.startswith(prefix):
+            raw = raw[2:]
+            break
+    if not raw:
+        return None
+    try:
+        number = int(raw, base)
+    except ValueError:
+        return None
+    rows = [format(number, "b"), format(number, "o"), str(number),
+            format(number, "X")]
+    return str(number), "decimal", rows, "The same value in the four bases"
+
+
+def _gcd_lcm(v, fmt):
+    import math
+    a, b = v["a"], v["b"]
+    if a is None or b is None:
+        return None
+    a, b = int(a), int(b)
+    g = math.gcd(a, b)
+    lcm = abs(a * b) // g if g else 0
+    rows = [str(g), str(lcm), str(abs(a * b)), "Yes" if g == 1 else "No"]
+    return str(g), "GCD", rows, "For two numbers, GCD × LCM = a × b"
+
+
+def _combinations(v, fmt):
+    import math
+    n, r = v["n"], v["r"]
+    if n is None or r is None or n < 0 or r < 0 or r > n or n > 10000:
+        return None
+    n, r = int(n), int(r)
+    rows = [f"{math.comb(n, r):,}", f"{math.perm(n, r):,}",
+            f"{math.factorial(r):,}", f"{math.factorial(n):,}"]
+    return f"{math.comb(n, r):,}", "combinations", rows, \
+        "nCr ignores order (lottery, committees); nPr counts it (podiums, codes)"
+
+
+def _battery_runtime(v, fmt):
+    capacity = v["Capacity (mAh)"]
+    load = v["Load (mA)"]
+    efficiency = v["Efficiency (%)"]
+    efficiency = 85.0 if efficiency is None else efficiency
+    volts = v["Voltage (V)"]
+    if not capacity or not load or capacity <= 0 or load <= 0:
+        return None
+    hours = capacity * efficiency / 100 / load
+    rows = [f"{hours:,.2f} h", f"{hours / 24:,.2f}",
+            f"{capacity * volts / 1000:,.2f} Wh" if volts else "—",
+            f"{efficiency:g}%"]
+    return f"{hours:,.1f}", "hours", rows, \
+        "Nameplate capacity is optimistic — 85% efficiency assumed if blank"
+
+
+def _awg(v, fmt):
+    import math
+    awg = v["AWG"]
+    if awg is None or awg < 0 or awg > 40:
+        return None
+    diameter = 0.127 * 92 ** ((36 - awg) / 39)
+    area = math.pi * diameter ** 2 / 4
+    rows = [f"{diameter:.3f} mm", f"{area:.3f} mm²",
+            f"{17.24 / area:,.2f} Ω/km", f"{area * 8.89:,.1f} g/m"]
+    return f"{area:.2f}", "mm²", rows, \
+        "Solid copper — diameter from the AWG geometric series"
+
+
+def _print_job_cost(v, fmt):
+    used = v["Filament used (g)"]
+    price = v["Spool price (£)"]
+    spool = v["Spool weight (g)"] or 1000
+    hours = v["Print time (hours)"]
+    watts = v["Printer power (W)"] or 0
+    rate = v["Electricity (p/kWh)"]
+    rate = 24.5 if rate is None else rate
+    if not used or not price or not hours or used <= 0 or spool <= 0 \
+            or hours <= 0:
+        return None
+    filament = price * used / spool
+    electricity = watts / 1000 * hours * rate / 100
+    total = filament + electricity
+    rows = [money(filament), money(electricity), money(total),
+            money(total / hours)]
+    return money(total), "total", rows, \
+        "Filament at spool price, electricity at your rate — the honest cost of a print"
+
+
+def _fuel_economy(v, fmt):
+    value = v["Value"]
+    if not value or value <= 0:
+        return None
+    given = v["Given in"]
+    if given == "UK mpg":
+        per_100 = 282.4807 / value
+    elif given == "US mpg":
+        per_100 = 235.2146 / value
+    elif given == "L/100 km":
+        per_100 = value
+    else:
+        per_100 = 100 / value
+    rows = [f"{282.4807 / per_100:.1f}", f"{235.2146 / per_100:.1f}",
+            f"{per_100:.2f}", f"{100 / per_100:.2f}"]
+    return f"{per_100:.1f}", "L/100 km", rows, \
+        "UK gallon 4.546 litres, US gallon 3.785 — the two mpgs are not the same"
+
+
+def _balance_chart(amount, rate, years, monthly):
+    """Remaining-balance line for a repayment loan or mortgage."""
+    if amount is None or rate is None or years is None or years <= 0 \
+            or years > 100 or monthly is None:
+        return None
+    i = rate / 100 / 12
+    n = int(years * 12)
+    points = [(0.0, float(amount))]
+    balance = float(amount)
+    for month in range(1, n + 1):
+        balance = balance * (1 + i) - monthly
+        if month % 12 == 0 or month == n:
+            points.append((month / 12, max(balance, 0.0)))
+    return {"type": "line", "y_format": "money", "x_unit": "years",
+            "series": [{"points": points, "color": "accent",
+                        "label": "Balance left"}]}
+
+
+def _loan_balance_chart(v):
+    result = _loan(v, None)
+    if result is None:
+        return None
+    monthly = float(result[0].replace("£", "").replace(",", ""))
+    return _balance_chart(v["Loan amount (£)"], v["Annual rate (%)"],
+                          v["Years"], monthly)
+
+
+def _mortgage_balance_chart(v):
+    result = _mortgage(v, None)
+    if result is None:
+        return None
+    monthly = float(result[0].replace("£", "").replace(",", ""))
+    return _balance_chart(v["Price (£)"] - v["Deposit (£)"],
+                          v["Annual rate (%)"], v["Years"], monthly)
+
+
+def _inflation_chart(v):
+    amount = v["Amount (£)"]
+    rate, years = v["Inflation (%)"], v["Years"]
+    if not amount or rate is None or not years or years <= 0 or years > 100 \
+            or rate <= -100:
+        return None
+    steps = [t for t in range(0, int(years) + 1)]
+    cost = [(t, amount * (1 + rate / 100) ** t) for t in steps]
+    value = [(t, amount / (1 + rate / 100) ** t) for t in steps]
+    return {"type": "line", "y_format": "money", "x_unit": "years",
+            "series": [{"points": cost, "color": "accent",
+                        "label": "Basket costs"},
+                       {"points": value, "color": "#ff453a",
+                        "label": "Cash is worth"}]}
+
+
+def _quadratic_chart(v):
+    import math
+    a, b, c = v["a"], v["b"], v["c"]
+    if a is None or b is None or c is None or a == 0:
+        return None
+    vertex_x = -b / (2 * a)
+    span = 6.0
+    disc = b * b - 4 * a * c
+    if disc >= 0:
+        root = math.sqrt(disc)
+        span = max(span, abs((-b + root) / (2 * a) - vertex_x) * 1.6,
+                   abs((-b - root) / (2 * a) - vertex_x) * 1.6)
+    points = [(vertex_x - span + 2 * span * i / 40,
+               a * (vertex_x - span + 2 * span * i / 40) ** 2
+               + b * (vertex_x - span + 2 * span * i / 40) + c)
+              for i in range(41)]
+    return {"type": "line", "hline": (0, "x-axis"),
+            "series": [{"points": points, "color": "accent", "label": "y"}]}
+
+
+MONEY_CALCULATORS["UK Take-Home Pay"] = {
+    "fields": [num("Gross salary (£)"), num("Pension (%)", optional=True),
+               choice("Student loan", ["None", "Plan 1", "Plan 2", "Plan 4",
+                                       "Postgraduate"], "None")],
+    "rows": ["Gross salary", "Pension", "Income tax", "National Insurance",
+             "Student loan", "Take-home (year)", "Take-home (month)",
+             "You keep"],
+    "compute": _take_home,
+    "about": "What a salary actually pays after income tax, National "
+             "Insurance, an optional pension and student loan — England, "
+             "Wales & NI rates for 2025/26, pension treated as salary "
+             "sacrifice. The number to compare graduate schemes with.",
+}
+MONEY_CALCULATORS["Stamp Duty"] = {
+    "fields": [num("Property price (£)"),
+               choice("Buyer", ["Standard", "First-time buyer"], "Standard")],
+    "rows": ["SDLT due", "Effective rate", "Price"],
+    "compute": _stamp_duty,
+    "about": "Stamp Duty Land Tax on a residential purchase in England "
+             "or Northern Ireland, at the April 2025 bands, with first-time "
+             "buyer relief when it applies.",
+}
+MONEY_CALCULATORS["Break-Even"] = {
+    "fields": [num("Fixed costs (£)"), num("Price per unit (£)"),
+               num("Variable cost per unit (£)")],
+    "rows": ["Break-even units", "Break-even revenue",
+             "Contribution per unit", "Contribution margin"],
+    "compute": _break_even,
+    "about": "How many units a side project or product has to sell before "
+             "it covers its fixed costs — priced from the contribution "
+             "each sale makes.",
+}
+MONEY_CALCULATORS["Credit Card Payoff"] = {
+    "fields": [num("Balance (£)"), num("APR (%)"),
+               num("Monthly payment (£)")],
+    "rows": ["Months to clear", "Total interest", "Total paid", "Time"],
+    "compute": _credit_card,
+    "about": "How long a card balance takes to clear on a fixed monthly "
+             "payment, and what the interest adds up to. Blank means the "
+             "payment doesn't cover the first month's interest.",
+}
+SPORT_CALCULATORS["Plate Loader"] = {
+    "fields": [num("Target weight (kg)"),
+               choice("Bar", ["20 kg", "15 kg", "10 kg"], "20 kg")],
+    "rows": ["Plates per side", "Loaded weight", "Difference", "Plate count"],
+    "compute": _plate_loader,
+    "about": "The plates to load on each side of the bar for a target "
+             "weight — standard plates from 25 kg down to 0.25 kg, heaviest "
+             "first, so there's no gym maths between sets.",
+}
+BODY_CALCULATORS["Sleep Cycles"] = {
+    "fields": [choice("Calculate", ["I need to wake at",
+                                    "I'm going to sleep at"]),
+               text("Time (HH:MM)")],
+    "rows": ["6 cycles (9 h)", "5 cycles (7½ h)", "4 cycles (6 h)",
+             "Falling asleep"],
+    "compute": _sleep_cycle,
+    "about": "Bedtimes (or wake times) that land on the end of a 90-minute "
+             "sleep cycle, with 15 minutes allowed to fall asleep — waking "
+             "mid-cycle is what makes mornings feel rough.",
+}
+MATHS_CALCULATORS["Base Converter"] = {
+    "fields": [text("Value"),
+               choice("From base", ["Decimal (10)", "Binary (2)",
+                                    "Octal (8)", "Hexadecimal (16)"])],
+    "rows": ["Binary", "Octal", "Decimal", "Hexadecimal"],
+    "compute": _base_convert,
+    "about": "One value in binary, octal, decimal and hexadecimal — for "
+             "computing work where the base keeps changing.",
+}
+MATHS_CALCULATORS["GCD & LCM"] = {
+    "fields": [num("a"), num("b")],
+    "rows": ["GCD", "LCM", "a × b", "Coprime"],
+    "compute": _gcd_lcm,
+    "about": "Greatest common divisor and least common multiple of two "
+             "whole numbers, and whether they're coprime.",
+}
+MATHS_CALCULATORS["Combinations"] = {
+    "fields": [num("n"), num("r")],
+    "rows": ["nCr (combinations)", "nPr (permutations)", "r!", "n!"],
+    "compute": _combinations,
+    "about": "Ways to choose r from n — combinations when order doesn't "
+             "matter, permutations when it does.",
+}
+WORKSHOP_CALCULATORS["Battery Runtime"] = {
+    "fields": [num("Capacity (mAh)"), num("Load (mA)"),
+               num("Efficiency (%)", optional=True),
+               num("Voltage (V)", optional=True)],
+    "rows": ["Runtime", "In days", "Energy", "Efficiency used"],
+    "compute": _battery_runtime,
+    "about": "How long a battery or power bank lasts under a steady load, "
+             "with an efficiency haircut — nameplate capacity is measured "
+             "in conditions your project won't see.",
+}
+WORKSHOP_CALCULATORS["Wire Gauge (AWG)"] = {
+    "fields": [num("AWG")],
+    "rows": ["Diameter", "Cross-section", "Resistance (copper)",
+             "Copper weight"],
+    "compute": _awg,
+    "about": "American Wire Gauge to millimetres: diameter, cross-section "
+             "and the resistance of solid copper wire per kilometre.",
+}
+WORKSHOP_CALCULATORS["Print Job Cost"] = {
+    "fields": [num("Filament used (g)"), num("Spool price (£)"),
+               num("Spool weight (g)", "1000"), num("Print time (hours)"),
+               num("Printer power (W)", optional=True),
+               num("Electricity (p/kWh)", optional=True)],
+    "rows": ["Filament cost", "Electricity cost", "Total cost",
+             "Cost per hour"],
+    "compute": _print_job_cost,
+    "about": "The honest cost of one 3D print: filament at spool price "
+             "plus the electricity, at your rate (24.5p/kWh if blank).",
+}
+WORKSHOP_CALCULATORS["Fuel Economy"] = {
+    "fields": [choice("Given in", ["UK mpg", "US mpg", "L/100 km",
+                                   "km/L"]),
+               num("Value")],
+    "rows": ["UK mpg", "US mpg", "L/100 km", "km/L"],
+    "compute": _fuel_economy,
+    "about": "Fuel economy in all four dialects at once — UK and US mpg "
+             "differ because the gallons do, which catches out a lot of "
+             "imported car figures.",
+}
+
+MONEY_CALCULATORS["Loan Payment"]["chart"] = _loan_balance_chart
+MONEY_CALCULATORS["Mortgage"]["chart"] = _mortgage_balance_chart
+MONEY_CALCULATORS["Inflation"]["chart"] = _inflation_chart
+MATHS_CALCULATORS["Quadratic Solver"]["chart"] = _quadratic_chart
+
+FORMULAS.update({
+    "UK Take-Home Pay": "Tax and NI on {Gross salary (£)} after the personal allowance",
+    "Stamp Duty": "Banded SDLT on {Property price (£)} — each slice taxed at its own rate",
+    "Break-Even": "Units = {Fixed costs (£)} ÷ ({Price per unit (£)} − {Variable cost per unit (£)})",
+    "Credit Card Payoff": "Balance {Balance (£)} at {APR (%)}% APR, paying {Monthly payment (£)} a month",
+})
