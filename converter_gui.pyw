@@ -70,8 +70,10 @@ class ConverterApp(tk.Tk):
         super().__init__()
         self.title("Converter")
         self.configure(bg=BG)
-        self.geometry("760x460")
-        self.resizable(False, False)
+        self.geometry("780x560")
+        self.resizable(True, True)
+        self.minsize(720, 520)
+        self.bind("<Configure>", self._on_resize)
 
         self.category = "Pressure"
         self.entries = []
@@ -106,6 +108,12 @@ class ConverterApp(tk.Tk):
             row.bind("<ButtonRelease-1>", lambda _e, n=name: self.select_category(n))
             self.rows[name] = row
         self._paint_rows()
+        tk.Frame(bar, bg=SIDEBAR).pack(fill="both", expand=True)
+        total_units = sum(len(v) for v in UNITS.values())
+        tk.Label(bar, text=f"{total_units} units · {len(CATEGORIES)} categories\n"
+                           "Exact SI conversion factors",
+                 font=("Segoe UI", 9), bg=SIDEBAR, fg=FAINT, justify="left",
+                 anchor="w").pack(fill="x", padx=18, pady=(0, 14))
 
     def _build_main(self):
         main = tk.Frame(self, bg=BG)
@@ -133,7 +141,7 @@ class ConverterApp(tk.Tk):
         self.factor.pack(fill="x", padx=16, pady=(2, 0))
 
         controls = tk.Frame(main, bg=BG)
-        controls.pack(fill="x", pady=(18, 0))
+        controls.pack(side="bottom", fill="x", pady=(12, 0))
         tk.Label(controls, text="Decimal places", font=LABEL, bg=BG,
                  fg=SECONDARY).pack(side="left")
         stepper = tk.Frame(controls, bg=FIELD)
@@ -148,6 +156,13 @@ class ConverterApp(tk.Tk):
                                      activeforeground="white", relief="flat", padx=16,
                                      pady=5, cursor="hand2", command=self.copy_result)
         self.copy_button.pack(side="right")
+
+        # All-units table: fills whatever space a larger window offers
+        tk.Label(main, text="ALL UNITS", font=SECTION, bg=BG, fg=FAINT,
+                 anchor="w").pack(fill="x", pady=(18, 6))
+        self.table_panel = tk.Frame(main, bg=PANEL)
+        self.table_panel.pack(fill="both", expand=True, ipady=6)
+        self.table_labels = []
 
     def _stepper_button(self, parent, text, delta):
         return tk.Button(parent, text=text, font=LABEL_MED, bg=FIELD, fg=TEXT,
@@ -229,6 +244,7 @@ class ConverterApp(tk.Tk):
                                            default_index=1 if len(units) > 1 else 0)
         if self.entries:
             self.entries[0].focus_set()
+        self.build_table()
         self.update_result()
 
     def swap_units(self):
@@ -236,6 +252,86 @@ class ConverterApp(tk.Tk):
         self.from_var.set(to_value)
         self.to_var.set(from_value)
         self.update_result()
+
+    # --- all-units table --------------------------------------------------------
+
+    def _table_names(self):
+        category = self.category
+        if category == PAIR_CATEGORY:
+            kind = PAIRS[self.pair_var.get()][1]
+            return {
+                "pair_m_to_ftin": ["Metres", "Feet and inches", "Total inches", "Centimetres"],
+                "pair_ftin_to_m": ["Feet and inches", "Metres", "Total inches", "Centimetres"],
+                "pair_kg_to_stlb": ["Kilograms", "Stone and pounds", "Total pounds", "Grams"],
+                "pair_stlb_to_kg": ["Stone and pounds", "Kilograms", "Total pounds", "Grams"],
+            }[kind]
+        if category == "Temperature":
+            return list(TEMPERATURE_UNITS)
+        return list(UNITS[category])
+
+    def build_table(self):
+        for widget in self.table_panel.winfo_children():
+            widget.destroy()
+        self.table_labels = []
+        self.table_panel.columnconfigure(1, weight=1)
+        self.table_panel.columnconfigure(3, weight=1)
+        for i, name in enumerate(self._table_names()):
+            row, col = divmod(i, 2)
+            tk.Label(self.table_panel, text=name, font=LABEL, bg=PANEL,
+                     fg=SECONDARY).grid(row=row, column=col * 2, sticky="w",
+                                        padx=(16 if col == 0 else 28, 8), pady=4)
+            value = tk.Label(self.table_panel, text="—", font=LABEL_MED, bg=PANEL,
+                             fg=TEXT, anchor="e")
+            value.grid(row=row, column=col * 2 + 1, sticky="e",
+                       padx=(0, 16 if col == 1 else 8), pady=4)
+            self.table_labels.append(value)
+
+    def _fmt(self, value):
+        return f"{value:.{self.places}f}"
+
+    def _table_texts(self, values):
+        category = self.category
+        if category == PAIR_CATEGORY:
+            kind = PAIRS[self.pair_var.get()][1]
+            if kind == "pair_m_to_ftin":
+                feet, inches = metres_to_feet_inches(values[0])
+                return [f"{values[0]:g}", f"{feet} ft  {inches:g} in",
+                        self._fmt(values[0] / 0.0254), self._fmt(values[0] * 100)]
+            if kind == "pair_ftin_to_m":
+                metres = feet_inches_to_metres(values[0], values[1])
+                total_inches = values[0] * 12 + values[1]
+                return [f"{values[0]:g} ft  {values[1]:g} in", self._fmt(metres),
+                        self._fmt(total_inches), self._fmt(metres * 100)]
+            if kind == "pair_kg_to_stlb":
+                stone, pounds = kilograms_to_stone_pounds(values[0])
+                return [f"{values[0]:g}", f"{stone} st  {pounds} lb",
+                        self._fmt(values[0] / 0.45359237), self._fmt(values[0] * 1000)]
+            kilograms = stone_pounds_to_kilograms(values[0], values[1])
+            return [f"{values[0]:g} st  {values[1]:g} lb", self._fmt(kilograms),
+                    self._fmt(values[0] * 14 + values[1]), self._fmt(kilograms * 1000)]
+        if category == "Temperature":
+            return [self._fmt(convert_temperature(values[0], self.from_var.get(), unit))
+                    for unit in TEMPERATURE_UNITS]
+        return [self._fmt(convert(values[0], category, self.from_var.get(), unit))
+                for unit in UNITS[category]]
+
+    def _update_table(self, values):
+        texts = None
+        if values is not None:
+            try:
+                texts = self._table_texts(values)
+            except (tk.TclError, KeyError, TypeError):
+                texts = None
+        for i, label in enumerate(self.table_labels):
+            label.config(text=texts[i] if texts and i < len(texts) else "—")
+
+    def _on_resize(self, event):
+        if event.widget is not self:
+            return
+        size = 34 if event.width < 950 else 42 if event.width < 1200 else 52
+        if getattr(self, "_readout_size", 34) != size:
+            self._readout_size = size
+            self.readout.config(font=("Segoe UI Light", size))
 
     # --- results --------------------------------------------------------------
 
@@ -255,16 +351,19 @@ class ConverterApp(tk.Tk):
         except (ValueError, tk.TclError):
             self._set_readout("—")
             self.factor.config(text="Enter a number to convert.")
+            self._update_table(None)
             return
         if any(v < 0 for v in values) and category != "Temperature":
             self._set_readout("—")
             self.factor.config(text="Values must be zero or more.")
+            self._update_table(None)
             return
 
         if category == PAIR_CATEGORY:
             text, note = self._pair_result(values)
             self._set_readout(text)
             self.factor.config(text=note)
+            self._update_table(values)
             return
 
         if category == "Temperature":
@@ -277,6 +376,7 @@ class ConverterApp(tk.Tk):
         self.factor.config(text=note)
         self.result_unit = self.to_var.get()
         self._set_readout(f"{result:.{self.places}f}", self.result_unit)
+        self._update_table(values)
 
     def _pair_result(self, values):
         kind = PAIRS[self.pair_var.get()][1]

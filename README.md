@@ -24,8 +24,10 @@ All factors use the exact international definitions (1 inch = 0.0254 m,
 - `conversion_functions.py` — the unit tables and conversion maths
 - `converter.py` — console version: pick a category and units from the menus
 - `converter_gui.pyw` — GUI version: Apple-style dark interface with a category
-  sidebar, grouped panels, instant live results, adjustable precision, swap
-  button, copy result, and the exact conversion factor shown under the result
+  sidebar, grouped panels, instant live results, a live table of the value in
+  every unit of the category, adjustable precision, swap button, copy result,
+  and the exact conversion factor shown under the result. The window resizes
+  and maximises; the result and table grow to fill the space
 
 ## Running it
 
