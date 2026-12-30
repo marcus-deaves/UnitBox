@@ -1,8 +1,8 @@
 """UnitBox - console version.
 
-Converts between units across ten categories (length, mass, pressure,
-power, torque, speed, volume, energy, force, angle) plus temperature and
-the classic imperial pairs (feet/inches, stone/pounds).
+Converts between units across every category in the unit engine
+(18 including temperature) plus the classic imperial pairs
+(feet/inches, stone/pounds).
 Run converter_gui.pyw instead if you want the windowed version.
 """
 
@@ -11,6 +11,7 @@ from conversion_functions import (
     UNITS,
     convert,
     convert_temperature,
+    unit_aliases,
     feet_inches_to_metres,
     kilograms_to_stone_pounds,
     metres_to_feet_inches,
@@ -130,18 +131,32 @@ def one_shot(argv):
                    if option.lower().startswith(name)]
         return matches[0] if len(matches) == 1 else None
 
-    abbreviations = {"kg": "kilograms", "g": "grams", "lb": "pounds",
-                     "lbs": "pounds", "oz": "ounces", "st": "stone",
-                     "m": "metres", "cm": "centimetres", "mm": "millimetres",
-                     "km": "kilometres", "mph": "miles/hour",
-                     "l": "litres", "ml": "millilitres",
-                     "kwh": "kilowatt-hours", "nm": "newton metres",
-                     "kn": "kilonewtons", "hp": "horsepower (hp)",
-                     "btu": "BTU", "psi": "psi", "sqft": "square feet",
-                     "sqm": "square metres", "gb": "gigabytes",
-                     "mb": "megabytes", "tb": "terabytes"}
-    source_name = abbreviations.get(argv[1].lower(), argv[1].lower())
-    target_name = abbreviations.get(argv[2].lower(), argv[2].lower())
+    # abbreviations come from the shared alias table (the same one the
+    # GUI quick bar uses), so the two front-ends never drift apart
+    aliases = unit_aliases()
+    source_hit = aliases.get(argv[1].lower())
+    target_hit = aliases.get(argv[2].lower())
+    # "kn" is knots — unless the other side is a force (same rule as
+    # the GUI quick bar)
+    if argv[1].lower() == "kn" and target_hit and \
+            target_hit[0] == "Force":
+        source_hit = ("Force", "kilonewtons")
+    if argv[2].lower() == "kn" and source_hit and \
+            source_hit[0] == "Force":
+        target_hit = ("Force", "kilonewtons")
+    if source_hit and target_hit and source_hit[0] == target_hit[0]:
+        category = source_hit[0]
+        if category == "Temperature":
+            result = convert_temperature(value, source_hit[1],
+                                         target_hit[1])
+            print(f"{value:g} {source_hit[1]} = {result:g} {target_hit[1]}")
+            return 0
+        result = convert(value, category, source_hit[1], target_hit[1])
+        print(f"{value:g} {source_hit[1]} = {result:g} {target_hit[1]}"
+              f"  ({category})")
+        return 0
+    source_name = source_hit[1] if source_hit else argv[1].lower()
+    target_name = target_hit[1] if target_hit else argv[2].lower()
     # temperature first when both sides resolve there — otherwise "f"
     # would match feet and "c" a dozen metric units
     temp_source = resolve(source_name, TEMPERATURE_UNITS)

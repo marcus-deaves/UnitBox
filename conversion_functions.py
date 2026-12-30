@@ -209,3 +209,56 @@ def kilograms_to_stone_pounds(kilograms):
 def stone_pounds_to_kilograms(stone, pounds):
     """Convert stone and pounds to kilograms (full precision; display rounds)."""
     return (stone * POUNDS_PER_STONE + pounds) * KILOGRAMS_PER_POUND
+
+
+_ALIASES_CACHE = None
+
+
+def unit_aliases():
+    """Map of every recognised unit name/abbreviation to
+    (category, unit) — shared by the GUI quick bar and the console
+    one-shot mode so the two never drift apart. Cached."""
+    global _ALIASES_CACHE
+    if _ALIASES_CACHE is not None:
+        return _ALIASES_CACHE
+    aliases = {}
+    for category, units in UNITS.items():
+        for unit in units:
+            lowered = unit.lower()
+            candidates = {lowered}
+            if lowered.endswith("s"):
+                candidates.add(lowered[:-1])
+            if "(" in unit:
+                candidates.add(
+                    unit[unit.find("(") + 1:unit.find(")")].lower())
+            for alias in candidates:
+                aliases[alias] = (category, unit)
+    for alias, unit in [("c", "celsius"), ("f", "fahrenheit"),
+                        ("k", "kelvin"), ("celsius", "celsius"),
+                        ("fahrenheit", "fahrenheit"), ("kelvin", "kelvin")]:
+        aliases[alias] = ("Temperature", unit)
+    aliases.update({
+        "lbs": ("Mass", "pounds"), "lb": ("Mass", "pounds"),
+        "kg": ("Mass", "kilograms"), "g": ("Mass", "grams"),
+        "st": ("Mass", "stone"), "stones": ("Mass", "stone"),
+        "oz": ("Mass", "ounces"),
+        "m": ("Length", "metres"), "meters": ("Length", "metres"),
+        "meter": ("Length", "metres"), "cm": ("Length", "centimetres"),
+        "mm": ("Length", "millimetres"), "km": ("Length", "kilometres"),
+        "in": ("Length", "inches"), "ft": ("Length", "feet"),
+        "foot": ("Length", "feet"), "mi": ("Length", "miles"),
+        "yd": ("Length", "yards"),
+        "l": ("Volume", "litres"), "liters": ("Volume", "litres"),
+        "liter": ("Volume", "litres"), "ml": ("Volume", "millilitres"),
+        "mph": ("Speed", "miles/hour"), "kmh": ("Speed", "kilometres/hour"),
+        "knots": ("Speed", "knots"), "kn": ("Speed", "knots"),
+        "hp": ("Power", "horsepower (hp)"), "kw": ("Power", "kilowatts"),
+        "w": ("Power", "watts"), "nm": ("Torque", "newton metres"),
+        "j": ("Energy", "joules"), "kj": ("Energy", "kilojoules"),
+        "kwh": ("Energy", "kilowatt-hours"),
+        "n": ("Force", "newtons"), "kn2": ("Force", "kilonewtons"),
+        "lbf": ("Force", "pound-force"),
+        "deg": ("Angle", "degrees"), "rad": ("Angle", "radians"),
+    })
+    _ALIASES_CACHE = aliases
+    return aliases

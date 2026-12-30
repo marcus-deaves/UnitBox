@@ -105,12 +105,16 @@ breakdown on the clipboard as text. Chain sends the current result
 straight into a field of another calculator (BMI's weight into Macros,
 a salary into Take-Home Pay…).
 
-**Settings (sidebar)** — My Profile stores your weight, height, age and
-sex and prefills the Body calculators. Theme switches dark/light/system,
-Units picks metric- or imperial-first defaults for Engineering, Start
-in chooses the mode the app opens in, and Ctrl+scroll zooms the
-interface. Wide windows (1400px+) lay calculator forms out in two
-columns. Named Presets save a tool's exact inputs for one-click recall.
+**Settings (⚙ in the sidebar, or Ctrl+,)** — My Profile stores your
+weight, height, age and sex and prefills the Body calculators. Theme
+switches dark/light/system, Units picks metric- or imperial-first
+defaults for Engineering, Start in chooses the mode the app opens in,
+plus UI zoom, always-on-top (Ctrl+T) and backup export/import. Modes
+switch with the colour pill grid in the sidebar; the workspace scrolls,
+so tall forms never clip. Wide windows (1400px+) lay calculator forms
+out in two columns. Named Presets save a tool's exact inputs for
+one-click recall. Window size, position and decimal places are
+remembered between launches, and the state file is written atomically.
 
 **Details & formats** — the breakdown table and charts appear
 automatically on large windows; the Details control (Ctrl+D) forces
