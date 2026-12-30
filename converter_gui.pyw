@@ -31,7 +31,14 @@ try:
 except Exception:
     MPL_OK = False
 
-from calculators import BODY_CALCULATORS, MONEY_CALCULATORS
+from calculators import (
+    BODY_CALCULATORS,
+    KITCHEN_CALCULATORS,
+    MATHS_CALCULATORS,
+    MONEY_CALCULATORS,
+    SPORT_CALCULATORS,
+    WORKSHOP_CALCULATORS,
+)
 from conversion_functions import (
     TEMPERATURE_UNITS,
     UNITS,
@@ -75,17 +82,25 @@ PAIRS = {
 
 CATEGORIES = list(UNITS) + ["Temperature", PAIR_CATEGORY]
 
-MODES = ["Engineering", "Body", "Money"]
-MODE_ITEMS = {
-    "Engineering": CATEGORIES,
-    "Body": list(BODY_CALCULATORS),
-    "Money": list(MONEY_CALCULATORS),
+MODES = ["Engineering", "Body", "Money", "Sport", "Kitchen", "Maths", "Workshop"]
+MODE_BOOKS = {
+    "Body": BODY_CALCULATORS,
+    "Money": MONEY_CALCULATORS,
+    "Sport": SPORT_CALCULATORS,
+    "Kitchen": KITCHEN_CALCULATORS,
+    "Maths": MATHS_CALCULATORS,
+    "Workshop": WORKSHOP_CALCULATORS,
 }
-MODE_BOOKS = {"Body": BODY_CALCULATORS, "Money": MONEY_CALCULATORS}
+MODE_ITEMS = {"Engineering": CATEGORIES}
+MODE_ITEMS.update({mode: list(book) for mode, book in MODE_BOOKS.items()})
 MODE_FOOTERS = {
     "Engineering": None,  # built from the unit tables
     "Body": f"{len(BODY_CALCULATORS)} health & fitness calculators",
     "Money": f"{len(MONEY_CALCULATORS)} finance calculators",
+    "Sport": f"{len(SPORT_CALCULATORS)} sport calculators",
+    "Kitchen": f"{len(KITCHEN_CALCULATORS)} kitchen calculators",
+    "Maths": f"{len(MATHS_CALCULATORS)} maths calculators",
+    "Workshop": f"{len(WORKSHOP_CALCULATORS)} bench calculators",
 }
 
 # Each mode gets its own accent colour (Apple system colours)
@@ -93,6 +108,10 @@ THEMES = {
     "Engineering": ("#0a84ff", "#0060df"),   # system blue
     "Body": ("#30d158", "#1f9d43"),          # system green
     "Money": ("#ff9f0a", "#cc7a00"),         # system orange
+    "Sport": ("#bf5af2", "#9d2ee0"),         # system purple
+    "Kitchen": ("#ff375f", "#d92050"),       # system pink
+    "Maths": ("#30b0c7", "#1f8a9e"),         # teal
+    "Workshop": ("#5e5ce6", "#46449e"),      # system indigo
 }
 
 ENG_ABOUT = {
@@ -407,6 +426,8 @@ class ConverterApp(tk.Tk):
                 self.calc_widgets.append((field, variable))
             else:
                 label = field["label"] + (" (optional)" if field["optional"] else "")
+                if field["type"] == "text":
+                    label += " — comma-separated"
                 entry = self._entry(self.panel, i, label, field["default"])
                 self.calc_widgets.append((field, entry))
                 self.entries.append(entry)
@@ -796,6 +817,10 @@ class ConverterApp(tk.Tk):
         for field, widget in self.calc_widgets:
             if field["type"] == "choice":
                 values[field["label"]] = widget.get()
+            elif field["type"] == "text":
+                values[field["label"]] = widget.get().strip()
+                if not values[field["label"]] and not field["optional"]:
+                    valid = False
             else:
                 text = widget.get().strip()
                 if not text:

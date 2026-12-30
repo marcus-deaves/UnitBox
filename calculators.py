@@ -786,3 +786,650 @@ BODY_CALCULATORS["Pace"]["chart"] = _pace_chart
 MONEY_CALCULATORS["Compound Interest"]["chart"] = _compound_chart
 MONEY_CALCULATORS["Savings Goal"]["chart"] = _savings_goal_chart
 MONEY_CALCULATORS["Loan Payment"]["chart"] = _loan_chart
+
+
+# ------------------------------------------------------------ more Omni picks
+# Sport, Kitchen, Maths and Workshop modes, plus two Money additions.
+# Pace moves from Body to Sport, where it belongs.
+
+def text(label, default="", optional=False):
+    return {"label": label, "type": "text", "default": default, "optional": optional}
+
+
+# --- Sport ---
+
+def _race_predictor(v, fmt):
+    distance = v["Known distance (km)"]
+    minutes, seconds = v["Known time (minutes)"], v["Known time (seconds)"] or 0
+    if not distance or distance <= 0 or (minutes or 0) <= 0 and seconds <= 0:
+        return None
+    known = (minutes or 0) * 60 + seconds
+
+    def predict(d):
+        return known * (d / distance) ** 1.06
+
+    def hms(s):
+        s = int(round(s))
+        return f"{s // 3600}:{(s % 3600) // 60:02d}:{s % 60:02d}" if s >= 3600 \
+            else f"{s // 60}:{s % 60:02d}"
+
+    rows = [hms(predict(5)), hms(predict(10)), hms(predict(21.0975)),
+            hms(predict(42.195))]
+    custom = v["Custom distance (km)"] or 0
+    rows.append(hms(predict(custom)) if custom > 0 else "—")
+    return hms(predict(10)), "over 10K", rows, \
+        "Riegel formula — predictions assume equal training and conditions"
+
+
+def _vo2_max(v, fmt):
+    import math
+    distance = v["Distance (km)"]
+    minutes, seconds = v["Time (minutes)"], v["Time (seconds)"] or 0
+    if not distance or distance <= 0:
+        return None
+    total_min = (minutes or 0) + seconds / 60
+    if total_min <= 0:
+        return None
+    velocity = distance * 1000 / total_min  # metres per minute
+    vo2 = -4.6 + 0.182258 * velocity + 0.000104 * velocity ** 2
+    pct = 0.8 + 0.1894393 * math.exp(-0.012778 * total_min) \
+        + 0.2989558 * math.exp(-0.1932605 * total_min)
+    vo2max = vo2 / pct
+    band = ("Excellent" if vo2max >= 52 else "Good" if vo2max >= 42 else
+            "Fair" if vo2max >= 35 else "Low")
+    rows = [f"{vo2max:.1f}", band, f"{velocity / 1000 * 60:.1f} km/h",
+            f"{total_min / distance:.2f} min/km"]
+    return f"{vo2max:.1f}", "ml/kg/min", rows, "Daniels & Gilbert formula, from a race effort"
+
+
+def _hr_zones(v, fmt):
+    age, resting = v["Age"], v["Resting heart rate"]
+    if not age or age <= 0 or resting is None:
+        return None
+    max_hr = 220 - age
+    tanaka = 208 - 0.7 * age
+    hrr = max_hr - resting
+    if hrr <= 0:
+        return None
+
+    def zone(lo, hi):
+        return f"{resting + hrr * lo:.0f}–{resting + hrr * hi:.0f} bpm"
+
+    rows = [f"{max_hr:.0f} bpm", f"{tanaka:.0f} bpm", zone(0.5, 0.6),
+            zone(0.6, 0.7), zone(0.7, 0.8), zone(0.8, 0.9), zone(0.9, 1.0)]
+    return f"{max_hr:.0f}", "bpm max", rows, "Karvonen method — zones from heart rate reserve"
+
+
+ACTIVITIES = {
+    "Running": 9.8, "American football": 8.0, "Football (soccer)": 7.0,
+    "Weight lifting": 5.0, "Cycling": 7.5, "Swimming": 8.3,
+    "Rowing": 7.0, "Walking": 3.5, "Rugby": 10.0,
+}
+
+
+def _calories_burned(v, fmt):
+    weight, minutes = v["Weight (kg)"], v["Minutes"]
+    if not weight or not minutes or weight <= 0 or minutes <= 0:
+        return None
+    met = ACTIVITIES[v["Activity"]]
+    kcal = met * weight * minutes / 60
+    rows = [f"{kcal:,.0f} kcal", f"{met * weight:,.0f} kcal",
+            f"{kcal / minutes:.1f} kcal", f"{kcal / 7.7:.0f} g"]
+    return f"{kcal:,.0f}", "kcal", rows, "MET values from the Compendium of Physical Activities"
+
+
+def _calories_burned_chart(v):
+    weight, minutes = v["Weight (kg)"], v["Minutes"]
+    if not weight or not minutes or weight <= 0 or minutes <= 0:
+        return None
+    items = [(name, met * weight * minutes / 60,
+              "accent" if name == v["Activity"] else "#636366")
+             for name, met in ACTIVITIES.items()]
+    return {"type": "bars", "unit": " kcal", "items": items}
+
+
+def _elo(v, fmt):
+    mine, theirs = v["Your rating"], v["Opponent rating"]
+    if mine is None or theirs is None:
+        return None
+    expected = 1 / (1 + 10 ** ((theirs - mine) / 400))
+    score = {"Win": 1.0, "Draw": 0.5, "Loss": 0.0}[v["Result"]]
+    k = float(v["K factor"])
+    new = mine + k * (score - expected)
+    rows = [f"{expected:.2f}", f"{new - mine:+.0f}", f"{new:.0f}",
+            f"{(1 - expected):.2f}"]
+    return f"{new:.0f}", "", rows, "Elo expected score and rating change"
+
+
+def _passer_rating(v, fmt):
+    att, comp = v["Attempts"], v["Completions"]
+    yards, tds, ints = v["Yards"], v["Touchdowns"], v["Interceptions"]
+    if not att or att <= 0 or comp is None or yards is None or tds is None or ints is None:
+        return None
+
+    def clamp(x):
+        return min(max(x, 0), 2.375)
+
+    a = clamp((comp / att - 0.3) * 5)
+    b = clamp((yards / att - 3) * 0.25)
+    c = clamp(tds / att * 20)
+    d = clamp(2.375 - (ints / att * 25))
+    rating = (a + b + c + d) / 6 * 100
+    rows = [f"{rating:.1f}", f"{comp / att * 100:.1f}%", f"{yards / att:.1f}",
+            "Perfect game" if rating > 158.29 else "—"]
+    return f"{rating:.1f}", "", rows, "NFL passer rating — 158.3 is a perfect game"
+
+
+def _steps(v, fmt):
+    steps = v["Steps"]
+    stride = v["Stride length (cm)"] or 78
+    weight = v["Weight (kg)"] or 0
+    if not steps or steps <= 0:
+        return None
+    km = steps * stride / 100000
+    rows = [f"{km:.2f} km", f"{km / 1.60934:.2f} miles",
+            f"{steps / 100:.0f} min"]
+    if weight > 0:
+        rows.append(f"{steps * 0.05 * weight / 70:,.0f} kcal")
+    else:
+        rows.append("—")
+    return f"{km:.2f}", "km", rows, "At a steady 100 steps a minute; calories are a rough estimate"
+
+
+SPORT_CALCULATORS = {
+    "Race Predictor": {
+        "fields": [num("Known distance (km)"), num("Known time (minutes)"),
+                   num("Known time (seconds)", optional=True),
+                   num("Custom distance (km)", optional=True)],
+        "rows": ["5K", "10K", "Half marathon", "Marathon", "Custom"],
+        "compute": _race_predictor,
+        "about": "Predicts your time at other distances from one real race "
+                 "result, using the Riegel formula — the standard endurance "
+                 "scaling used by race calculators.",
+    },
+    "VO2 Max": {
+        "fields": [num("Distance (km)"), num("Time (minutes)"),
+                   num("Time (seconds)", optional=True)],
+        "rows": ["VO2 max", "Band", "Speed", "Pace"],
+        "compute": _vo2_max,
+        "about": "Estimates aerobic capacity from a race performance with the "
+                 "Daniels & Gilbert formula — no lab test or heart rate data "
+                 "needed.",
+    },
+    "Heart Rate Zones": {
+        "fields": [num("Age"), num("Resting heart rate")],
+        "rows": ["Max HR (220 − age)", "Max HR (Tanaka)", "Zone 1 · recovery",
+                 "Zone 2 · endurance", "Zone 3 · tempo", "Zone 4 · threshold",
+                 "Zone 5 · max"],
+        "compute": _hr_zones,
+        "about": "Training zones from your heart rate reserve (Karvonen "
+                 "method) — resting heart rate makes the zones personal "
+                 "rather than age-only guesses.",
+    },
+    "Calories Burned": {
+        "fields": [choice("Activity", list(ACTIVITIES), "American football"),
+                   num("Weight (kg)"), num("Minutes")],
+        "rows": ["Total", "Per hour", "Per minute", "Fat equivalent"],
+        "compute": _calories_burned,
+        "chart": _calories_burned_chart,
+        "about": "Energy used in an activity from its MET value — the chart "
+                 "compares the same session across every activity.",
+    },
+    "Elo Rating": {
+        "fields": [num("Your rating"), num("Opponent rating"),
+                   choice("Result", ["Win", "Draw", "Loss"]),
+                   choice("K factor", ["10", "20", "40"], "20")],
+        "rows": ["Expected score", "Change", "New rating", "Opponent expected"],
+        "compute": _elo,
+        "about": "Chess ratings maths: your expected score against an "
+                 "opponent and what a win, draw or loss does to your rating.",
+    },
+    "Passer Rating": {
+        "fields": [num("Attempts"), num("Completions"), num("Yards"),
+                   num("Touchdowns"), num("Interceptions")],
+        "rows": ["Rating", "Completion %", "Yards per attempt", "Perfect?"],
+        "compute": _passer_rating,
+        "about": "The NFL's quarterback rating from the box score — four "
+                 "clamped components averaged into the famous 158.3 scale.",
+    },
+    "Steps": {
+        "fields": [num("Steps"), num("Stride length (cm)", optional=True),
+                   num("Weight (kg)", optional=True)],
+        "rows": ["Distance", "Miles", "Walking time", "Calories (rough)"],
+        "compute": _steps,
+        "about": "Turns a step count into distance using your stride length "
+                 "(78 cm if you don't know it).",
+    },
+}
+SPORT_CALCULATORS["Pace"] = BODY_CALCULATORS.pop("Pace")
+SPORT_CALCULATORS["Pace"]["about"] = (
+    "Running pace from a distance and time, with the finish times that pace "
+    "would give you over the standard race distances.")
+
+
+# --- Kitchen ---
+
+INGREDIENTS = {  # grams per US cup, Omni's grams-to-cups table
+    "Water": 236.59, "Flour": 141.60, "Milk": 243.08, "Sugar": 199.42,
+    "Salt": 287.20, "Rice (raw)": 200.60, "Oats": 96.76, "Butter": 227.0,
+    "Honey": 340.0, "Olive oil": 216.0,
+}
+
+
+def _grams_cups(v, fmt):
+    per_cup = INGREDIENTS[v["Ingredient"]]
+    amount = v["Amount"]
+    if amount is None or amount <= 0:
+        return None
+    if v["Direction"] == "Grams → cups":
+        grams, cups = amount, amount / per_cup
+        headline, unit = f"{cups:.2f}", "cups"
+    else:
+        cups, grams = amount, amount * per_cup
+        headline, unit = f"{grams:.0f}", "grams"
+    rows = [f"{cups:.2f}", f"{cups * 16:.1f}", f"{cups * 48:.0f}",
+            f"{grams:.0f} g", f"{per_cup:.0f} g"]
+    return headline, unit, rows, "US cup (236.59 ml); ingredient densities from Omni's table"
+
+
+def _oven_temp(v, fmt):
+    value = v["Temperature"]
+    if value is None:
+        return None
+    source = v["Given in"]
+    if source == "Celsius (°C)":
+        celsius = value
+    elif source == "Fahrenheit (°F)":
+        celsius = (value - 32) * 5 / 9
+    else:
+        celsius = 250 / 25 * value + 115 if value <= 9 else None
+        if celsius is None:
+            return None
+        # Gas mark to Celsius via the standard table anchor: GM1 = 140°C
+        celsius = 140 + (value - 1) * 15.6
+    fahrenheit = celsius * 9 / 5 + 32
+    gas = round(((fahrenheit - 250) / 25) * 2) / 2  # gas marks come in halves
+    gas_text = f"Gas Mark {gas:g}" if 0.5 <= gas <= 10 else "—"
+    rows = [f"{celsius:.0f} °C", f"{fahrenheit:.0f} °F", gas_text,
+            f"{celsius - 20:.0f} °C"]
+    return f"{celsius:.0f}", "°C", rows, "Fan ovens run about 20 °C below conventional settings"
+
+
+def _recipe_scaler(v, fmt):
+    amount = v["Ingredient amount"]
+    serves, target = v["Recipe serves"], v["You want servings"]
+    if amount is None or not serves or not target or serves <= 0 or target <= 0:
+        return None
+    factor = target / serves
+    rows = [f"{factor:.2f}×", f"{amount * factor:g}", f"{amount / serves:g}",
+            f"{amount * factor * 2:g}"]
+    return f"{amount * factor:g}", "", rows, "Scale every ingredient by the same factor"
+
+
+def _rice_pasta(v, fmt):
+    dry = v["Dry weight (g)"]
+    if not dry or dry <= 0:
+        return None
+    if v["Food"] == "Rice":
+        cooked = dry * 2.9
+        rows = [f"{cooked:.0f} g", f"{dry * 1.5:.0f} g water", f"{dry / 75:.1f}",
+                "Rinse first; rest 10 min off the heat"]
+    else:
+        cooked = dry * 2.3
+        rows = [f"{cooked:.0f} g", "Plenty — well-salted, rolling boil",
+                f"{dry / 100:.1f}", "About 10–12 min for dried pasta"]
+    return f"{cooked:.0f}", "g cooked", rows, "Typical absorption — brands vary a little"
+
+
+KITCHEN_CALCULATORS = {
+    "Grams to Cups": {
+        "fields": [choice("Ingredient", list(INGREDIENTS)),
+                   choice("Direction", ["Grams → cups", "Cups → grams"]),
+                   num("Amount")],
+        "rows": ["Cups", "Tablespoons", "Teaspoons", "Grams", "Grams per cup"],
+        "compute": _grams_cups,
+        "about": "Weight to volume for common ingredients — a cup of flour "
+                 "weighs far less than a cup of sugar, so this goes by each "
+                 "ingredient's density (Omni's table).",
+    },
+    "Oven Temperature": {
+        "fields": [choice("Given in", ["Celsius (°C)", "Fahrenheit (°F)", "Gas Mark"]),
+                   num("Temperature")],
+        "rows": ["Celsius", "Fahrenheit", "Gas Mark", "Fan oven"],
+        "compute": _oven_temp,
+        "about": "Converts between Celsius, Fahrenheit and Gas Mark — the "
+                 "three dialects recipes are written in.",
+    },
+    "Recipe Scaler": {
+        "fields": [num("Ingredient amount"), num("Recipe serves"),
+                   num("You want servings")],
+        "rows": ["Factor", "Scaled amount", "Per serving", "Double batch"],
+        "compute": _recipe_scaler,
+        "about": "Scales one ingredient (or a whole recipe, run per "
+                 "ingredient) from the servings written to the servings "
+                 "you're actually cooking.",
+    },
+    "Rice & Pasta": {
+        "fields": [choice("Food", ["Rice", "Pasta"]), num("Dry weight (g)")],
+        "rows": ["Cooked weight", "Water", "Servings", "Note"],
+        "compute": _rice_pasta,
+        "about": "What a dry weight becomes once cooked — rice nearly "
+                 "triples, pasta a bit more than doubles.",
+    },
+}
+
+
+# --- Maths ---
+
+def _statistics(v, fmt):
+    import math
+    raw = v["Numbers"]
+    if not raw:
+        return None
+    try:
+        nums = [float(x) for x in raw.replace(";", ",").split(",") if x.strip()]
+    except ValueError:
+        return None
+    if not nums:
+        return None
+    n = len(nums)
+    mean = sum(nums) / n
+    ordered = sorted(nums)
+    median = ordered[n // 2] if n % 2 else (ordered[n // 2 - 1] + ordered[n // 2]) / 2
+    var = sum((x - mean) ** 2 for x in nums) / n
+    rows = [fmt(mean), fmt(median), fmt(min(nums)), fmt(max(nums)),
+            fmt(max(nums) - min(nums)), fmt(math.sqrt(var)), fmt(var),
+            str(n), fmt(sum(nums))]
+    return fmt(mean), "mean", rows, "Standard deviation here is the population (÷n) version"
+
+
+def _statistics_chart(v):
+    raw = v["Numbers"]
+    if not raw:
+        return None
+    try:
+        nums = [float(x) for x in raw.replace(";", ",").split(",") if x.strip()]
+    except ValueError:
+        return None
+    if not nums or len(nums) > 14:
+        return None
+    return {"type": "bars", "unit": "",
+            "items": [(f"#{i + 1}", x, "accent") for i, x in enumerate(nums)]}
+
+
+def _ratio(v, fmt):
+    a, b = v["First value (A)"], v["Second value (B)"]
+    if not a or not b or a <= 0 or b <= 0:
+        return None
+    import math
+    g = math.gcd(int(a), int(b)) if float(a).is_integer() and float(b).is_integer() else 1
+    simple = f"{a / g:.4g} : {b / g:.4g}"
+    total = v["Scale to a total of"] or 0
+    rows = [simple, f"{a / (a + b) * 100:.1f}%", f"{b / (a + b) * 100:.1f}%"]
+    if total > 0:
+        rows.append(f"{total * a / (a + b):.4g} : {total * b / (a + b):.4g}")
+    else:
+        rows.append("—")
+    return simple, "", rows, "Simplified ratio and each side's share"
+
+
+def _fraction(v, fmt):
+    import math
+    top, bottom = v["Numerator"], v["Denominator"]
+    if top is None or not bottom:
+        return None
+    g = math.gcd(int(top), int(bottom)) if float(top).is_integer() and float(bottom).is_integer() else 1
+    t, b = top / g, bottom / g
+    whole = int(t // b) if abs(t) >= abs(b) and b != 0 else 0
+    rem = t - whole * b
+    mixed = f"{whole} {abs(rem):.4g}/{b:.4g}" if whole else f"{t:.4g}/{b:.4g}"
+    rows = [f"{t:.4g}/{b:.4g}", f"{top / bottom:.6g}", f"{top / bottom * 100:.4g}%",
+            mixed]
+    return f"{t:.4g}/{b:.4g}", "", rows, "Simplified with the greatest common divisor"
+
+
+def _quadratic(v, fmt):
+    import math
+    a, b, c = v["a"], v["b"], v["c"]
+    if a is None or b is None or c is None or a == 0:
+        return None
+    disc = b * b - 4 * a * c
+    vertex_x = -b / (2 * a)
+    vertex_y = a * vertex_x ** 2 + b * vertex_x + c
+    if disc < 0:
+        roots = "No real roots"
+        headline = "No real roots"
+    elif disc == 0:
+        roots = f"x = {-b / (2 * a):.4g}"
+        headline = roots
+    else:
+        r1 = (-b + math.sqrt(disc)) / (2 * a)
+        r2 = (-b - math.sqrt(disc)) / (2 * a)
+        roots = f"x = {r1:.4g}  or  x = {r2:.4g}"
+        headline = roots
+    rows = [fmt(disc), roots, f"({vertex_x:.4g}, {vertex_y:.4g})",
+            f"{-b / a:.4g}", f"{c / a:.4g}"]
+    return headline, "", rows, "ax² + bx + c = 0 · sum of roots −b/a, product c/a"
+
+
+def _pythagoras(v, fmt):
+    import math
+    side = v["Find"]
+    x, y = v["Side 1"], v["Side 2"]
+    if not x or not y or x <= 0 or y <= 0:
+        return None
+    if side == "Hypotenuse":
+        if v["Side 1 label"] == "a":
+            a, b, c = x, y, math.hypot(x, y)
+        else:
+            a, b, c = y, x, math.hypot(x, y)
+    elif side == "Leg a":
+        if y <= x:
+            return None
+        b, c = x, y
+        a = math.sqrt(c * c - b * b)
+    else:
+        if y <= x:
+            return None
+        a, c = x, y
+        b = math.sqrt(c * c - a * a)
+    missing = {"Hypotenuse": c, "Leg a": a, "Leg b": b}[side]
+    rows = [f"{a:.4g}", f"{b:.4g}", f"{c:.4g}", f"{a * b / 2:.4g}",
+            f"{a + b + c:.4g}", f"{math.degrees(math.asin(a / c)):.1f}°"]
+    return f"{missing:.4g}", "", rows, "a² + b² = c² · angle row is opposite side a"
+
+
+MATHS_CALCULATORS = {
+    "Statistics": {
+        "fields": [text("Numbers")],
+        "rows": ["Mean", "Median", "Minimum", "Maximum", "Range",
+                 "Std deviation", "Variance", "Count", "Sum"],
+        "compute": _statistics,
+        "chart": _statistics_chart,
+        "about": "Mean, median, spread and standard deviation for a list of "
+                 "numbers — paste them comma-separated, e.g. lab results. "
+                 "The chart shows up to 14 values.",
+    },
+    "Ratio": {
+        "fields": [num("First value (A)"), num("Second value (B)"),
+                   num("Scale to a total of", optional=True)],
+        "rows": ["Simplified", "A share", "B share", "Scaled"],
+        "compute": _ratio,
+        "about": "Simplifies a ratio and shows each side's percentage share; "
+                 "give it a total and it splits that total in the ratio.",
+    },
+    "Fraction": {
+        "fields": [num("Numerator"), num("Denominator")],
+        "rows": ["Simplified", "Decimal", "Percentage", "Mixed number"],
+        "compute": _fraction,
+        "about": "Simplifies a fraction and gives its decimal, percentage "
+                 "and mixed-number forms.",
+    },
+    "Quadratic Solver": {
+        "fields": [num("a"), num("b"), num("c")],
+        "rows": ["Discriminant", "Roots", "Vertex", "Sum of roots",
+                 "Product of roots"],
+        "compute": _quadratic,
+        "about": "Solves ax² + bx + c = 0 — roots, discriminant and the "
+                 "vertex of the parabola.",
+    },
+    "Pythagoras": {
+        "fields": [choice("Find", ["Hypotenuse", "Leg a", "Leg b"]),
+                   choice("Side 1 label", ["a", "b", "c"], "a"),
+                   num("Side 1"), num("Side 2")],
+        "rows": ["a", "b", "c (hypotenuse)", "Area", "Perimeter", "Angle at A"],
+        "compute": _pythagoras,
+        "about": "Right-angled triangles: give two sides and say which one "
+                 "is missing. For a missing leg, Side 1 is the other leg and "
+                 "Side 2 the hypotenuse.",
+    },
+}
+
+
+# --- Workshop ---
+
+def _ohms_law(v, fmt):
+    known = {k: v[k] for k in ("Voltage (V)", "Current (A)", "Resistance (Ω)",
+                              "Power (W)") if v[k]}
+    if len(known) < 2:
+        return None
+    V, I, R, P = (v["Voltage (V)"], v["Current (A)"], v["Resistance (Ω)"],
+                  v["Power (W)"])
+    try:
+        if V and I:
+            R, P = V / I, V * I
+        elif V and R:
+            I, P = V / R, V * V / R
+        elif V and P:
+            I, R = P / V, V * V / P
+        elif I and R:
+            V, P = I * R, I * I * R
+        elif I and P:
+            V, R = P / I, P / (I * I)
+        elif R and P:
+            import math
+            V, I = math.sqrt(P * R), math.sqrt(P / R)
+    except (ZeroDivisionError, ValueError):
+        return None
+    rows = [f"{V:.4g} V", f"{I:.4g} A", f"{R:.4g} Ω", f"{P:.4g} W"]
+    return f"{V:.4g}", "volts", rows, "V = IR and P = VI — give any two, get the rest"
+
+
+FILAMENTS = {"PETG": 1.27, "PLA": 1.24, "ABS": 1.05}
+
+
+def _filament_cost(v, fmt):
+    used = v["Filament used (g)"]
+    price = v["Spool price (£)"]
+    spool = v["Spool weight (g)"] or 1000
+    if not used or not price or used <= 0 or price <= 0 or spool <= 0:
+        return None
+    per_gram = price / spool
+    density = FILAMENTS[v["Material"]]
+    area_cm2 = 3.14159265 * 0.0875 ** 2      # 1.75 mm filament cross-section
+    grams_per_metre = area_cm2 * 100 * density
+    metres = used / grams_per_metre
+    rows = [money(used * per_gram), f"{metres:.1f} m", f"{spool / used:.1f}",
+            money(per_gram * grams_per_metre)]
+    return money(used * per_gram), "per print", rows, \
+        "1.75 mm filament; length from the material's density"
+
+
+RESISTOR_DIGITS = {"Black": 0, "Brown": 1, "Red": 2, "Orange": 3, "Yellow": 4,
+                   "Green": 5, "Blue": 6, "Violet": 7, "Grey": 8, "White": 9}
+RESISTOR_MULT = {**{k: 10 ** d for k, d in RESISTOR_DIGITS.items()},
+                 "Gold": 0.1, "Silver": 0.01}
+RESISTOR_TOL = {"Brown": "±1%", "Red": "±2%", "Green": "±0.5%", "Blue": "±0.25%",
+                "Violet": "±0.1%", "Gold": "±5%", "Silver": "±10%", "None": "±20%"}
+
+
+def _resistor(v, fmt):
+    d1 = RESISTOR_DIGITS[v["Band 1"]]
+    d2 = RESISTOR_DIGITS[v["Band 2"]]
+    mult = RESISTOR_MULT[v["Multiplier band"]]
+    ohms = (d1 * 10 + d2) * mult
+    if ohms >= 1_000_000:
+        shown = f"{ohms / 1_000_000:.4g} MΩ"
+    elif ohms >= 1000:
+        shown = f"{ohms / 1000:.4g} kΩ"
+    else:
+        shown = f"{ohms:.4g} Ω"
+    rows = [shown, RESISTOR_TOL[v["Tolerance band"]], f"{ohms:.4g} Ω",
+            f"{d1}{d2} × {mult:g}"]
+    return shown, "", rows, "Standard 4-band colour code"
+
+
+WORKSHOP_CALCULATORS = {
+    "Ohm's Law": {
+        "fields": [num("Voltage (V)", optional=True), num("Current (A)", optional=True),
+                   num("Resistance (Ω)", optional=True), num("Power (W)", optional=True)],
+        "rows": ["Voltage", "Current", "Resistance", "Power"],
+        "compute": _ohms_law,
+        "about": "Give any two of voltage, current, resistance and power — "
+                 "get the other two. The bench calculator for LEDs, heaters "
+                 "and the printer's wiring.",
+    },
+    "Filament Cost": {
+        "fields": [choice("Material", list(FILAMENTS), "PETG"),
+                   num("Filament used (g)"), num("Spool price (£)"),
+                   num("Spool weight (g)", "1000", optional=True)],
+        "rows": ["Cost of print", "Length used", "Prints per spool", "Cost per metre"],
+        "compute": _filament_cost,
+        "about": "What a print actually costs in filament, and how many "
+                 "metres of the spool it ate.",
+    },
+    "Resistor Code": {
+        "fields": [choice("Band 1", list(RESISTOR_DIGITS), "Brown"),
+                   choice("Band 2", list(RESISTOR_DIGITS), "Black"),
+                   choice("Multiplier band", list(RESISTOR_MULT), "Red"),
+                   choice("Tolerance band", list(RESISTOR_TOL), "Gold")],
+        "rows": ["Resistance", "Tolerance", "Ohms", "How it's built"],
+        "compute": _resistor,
+        "about": "Reads a 4-band resistor's colour code into ohms — quicker "
+                 "than squinting at the bands under bench light.",
+    },
+}
+
+
+# --- Money additions ---
+
+def _rule_of_72(v, fmt):
+    import math
+    rate = v["Annual return (%)"]
+    if not rate or rate <= 0:
+        return None
+    approx = 72 / rate
+    exact = math.log(2) / math.log(1 + rate / 100)
+    rows = [f"{approx:.1f} years", f"{exact:.1f} years", f"{approx * 2:.1f} years",
+            f"{72 / 10:.1f}%"]
+    return f"{approx:.1f}", "years to double", rows, \
+        "The rule of 72 — divide 72 by the yearly rate"
+
+
+def _inflation(v, fmt):
+    amount, rate, years = v["Amount (£)"], v["Inflation (%)"], v["Years"]
+    if not amount or rate is None or not years or years <= 0:
+        return None
+    future_cost = amount * (1 + rate / 100) ** years
+    cash_value = amount / (1 + rate / 100) ** years
+    rows = [money(future_cost), money(cash_value),
+            f"{(1 - cash_value / amount) * 100:.1f}%", money(amount)]
+    return money(future_cost), "", rows, \
+        "What today's basket costs then — and what idle cash shrinks to"
+
+
+MONEY_CALCULATORS["Rule of 72"] = {
+    "fields": [num("Annual return (%)")],
+    "rows": ["Rule of 72", "Exact", "To quadruple", "Double in 10 years needs"],
+    "compute": _rule_of_72,
+    "about": "How long money takes to double at a given yearly return — "
+             "the investor's back-of-envelope rule.",
+}
+MONEY_CALCULATORS["Inflation"] = {
+    "fields": [num("Amount (£)"), num("Inflation (%)"), num("Years")],
+    "rows": ["Costs in the future", "Cash left under mattress", "Buying power lost",
+             "Amount today"],
+    "compute": _inflation,
+    "about": "What inflation does over time: what today's basket will cost, "
+             "and what the same cash buys if it sits doing nothing.",
+}

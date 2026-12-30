@@ -19,17 +19,32 @@ kilograms/stone. A mode menu under the title switches between three books:
 - **Classic pairs** — metres ↔ feet/inches, kilograms ↔ stone/pounds
 
 **Body** — BMI, BMR, TDEE & calories, body fat (US Navy), ideal weight,
-macros, protein, water intake, one-rep max, pace, weight change.
+macros, protein, water intake, one-rep max, weight change.
 
 **Money** — compound interest, savings goal, salary converter, percentage,
-tip & split, discount & VAT, loan payment, ROI, pay rise, CAGR.
+tip & split, discount & VAT, loan payment, ROI, pay rise, CAGR, rule of 72,
+inflation.
 
-The Body and Money selections were picked from Omni Calculator's health and
-finance catalogues (the ones relevant to training, weight loss and personal
-finance) and implemented from the standard published formulas.
+**Sport** — race predictor (Riegel), VO2 max, heart rate zones, calories
+burned, Elo rating, NFL passer rating, steps, pace.
+
+**Kitchen** — grams to cups (per-ingredient densities), oven temperatures
+(°C / °F / Gas Mark), recipe scaler, rice & pasta yields.
+
+**Maths** — statistics for a list of numbers, ratio, fraction, quadratic
+solver, Pythagoras.
+
+**Workshop** — Ohm's law (any two of V/I/R/P), filament cost for 3D prints,
+resistor colour codes.
+
+The calculator selections were picked from Omni Calculator's health, finance,
+sports, food and maths catalogues (the ones relevant to training, weight
+loss, personal finance, cooking and the workbench) and implemented from the
+standard published formulas.
 
 Each mode has its own colour theme — blue for Engineering, green for Body,
-orange for Money. Every item carries a short summary of what it does, and
+orange for Money, purple for Sport, pink for Kitchen, teal for Maths and
+indigo for Workshop. Every item carries a short summary of what it does, and
 most calculators have a chart: a category gauge for BMI and body fat, a
 growth curve for compound interest and savings goals, comparison bars for
 TDEE, macros, one-rep max training loads and more. The table under the
