@@ -1433,3 +1433,675 @@ MONEY_CALCULATORS["Inflation"] = {
     "about": "What inflation does over time: what today's basket will cost, "
              "and what the same cash buys if it sits doing nothing.",
 }
+
+
+# ---------------------------------------------------------------------------
+# Date & Time mode
+# ---------------------------------------------------------------------------
+
+import datetime as _dt
+
+try:
+    from zoneinfo import ZoneInfo as _ZoneInfo
+
+    def _zone(name):
+        return _ZoneInfo(name)
+
+    ZONEINFO_OK = True
+except Exception:  # Windows without the tzdata package: fixed standard offsets
+    ZONEINFO_OK = False
+
+    def _zone(name):
+        return _dt.timezone(_dt.timedelta(hours=FIXED_ZONE_OFFSETS[name]))
+
+
+FIXED_ZONE_OFFSETS = {
+    "Europe/London": 0, "Europe/Paris": 1, "Europe/Moscow": 3,
+    "Asia/Dubai": 4, "Asia/Karachi": 5, "Asia/Dhaka": 6, "Asia/Bangkok": 7,
+    "Asia/Singapore": 8, "Asia/Shanghai": 8, "Asia/Tokyo": 9,
+    "Australia/Sydney": 10, "Pacific/Auckland": 12, "UTC": 0,
+    "America/New_York": -5, "America/Toronto": -5, "America/Chicago": -6,
+    "America/Denver": -7, "America/Los_Angeles": -8, "America/Sao_Paulo": -3,
+}
+ZONES = list(FIXED_ZONE_OFFSETS)
+
+
+def date_field(label, default="today", optional=False):
+    return {"label": label, "type": "date", "default": default,
+            "optional": optional}
+
+
+def _weekday_count(start, end):
+    """Weekdays (Mon-Fri) in the inclusive range start..end, start <= end."""
+    days = (end - start).days + 1
+    weeks, rem = divmod(days, 7)
+    count = weeks * 5
+    first = start + _dt.timedelta(days=weeks * 7)
+    for i in range(rem):
+        if (first + _dt.timedelta(days=i)).weekday() < 5:
+            count += 1
+    return count
+
+
+def _days_between(v, fmt):
+    start, end = v["From"], v["To"]
+    if start is None or end is None:
+        return None
+    if end < start:
+        start, end = end, start
+    total = (end - start).days
+    weekdays = _weekday_count(start, end) - (1 if end.weekday() < 5 else 0) \
+        if total else 0
+    # weekdays strictly between-exclusive of the end date reads better as
+    # "working days in the span"; keep it simple: count Mon-Fri days in
+    # [start, end)
+    weekdays = 0
+    weeks, rem = divmod(total, 7)
+    weekdays = weeks * 5
+    for i in range(rem):
+        if (start + _dt.timedelta(days=weeks * 7 + i)).weekday() < 5:
+            weekdays += 1
+    return (f"{total:,}", "days",
+            [f"{total:,}", f"{total // 7} weeks, {total % 7} days",
+             f"{weekdays:,}", f"{total - weekdays:,}"],
+            "Counted from the start date up to, not including, the end date.")
+
+
+def _add_days(v, fmt):
+    start, days = v["Start date"], v["Days"]
+    if start is None or days is None:
+        return None
+    days = int(days)
+    if v["Counting"] == "Calendar days":
+        result = start + _dt.timedelta(days=days)
+        counted = abs(days)
+    else:
+        step = 1 if days >= 0 else -1
+        remaining, current = abs(days), start
+        while remaining:
+            current += _dt.timedelta(days=step)
+            if current.weekday() < 5:
+                remaining -= 1
+        result, counted = current, abs(days)
+    return (result.strftime("%a %d %b %Y"), "",
+            [result.strftime("%a %d %b %Y"), result.strftime("%A"),
+             f"{counted}"],
+            "Business days skip Saturdays and Sundays.")
+
+
+def _age(v, fmt):
+    dob, on = v["Date of birth"], v["On date"]
+    if dob is None or on is None or on < dob:
+        return None
+    years = on.year - dob.year - ((on.month, on.day) < (dob.month, dob.day))
+    anchor = _dt.date(dob.year + years, dob.month, dob.day) \
+        if not (dob.month == 2 and dob.day == 29) else \
+        _dt.date(dob.year + years, 2, 28)
+    months = 0
+    cursor = anchor
+    while True:
+        year = cursor.year + (cursor.month // 12)
+        month = cursor.month % 12 + 1
+        try:
+            nxt = _dt.date(year, month, min(cursor.day, 28)) \
+                if cursor.day > 28 else _dt.date(year, month, cursor.day)
+        except ValueError:
+            break
+        if nxt <= on:
+            months += 1
+            cursor = nxt
+        else:
+            break
+    days = (on - cursor).days
+    total_days = (on - dob).days
+    try:
+        next_bday = _dt.date(on.year, dob.month, dob.day)
+    except ValueError:
+        next_bday = _dt.date(on.year, 2, 28)
+    if next_bday <= on:
+        try:
+            next_bday = _dt.date(on.year + 1, dob.month, dob.day)
+        except ValueError:
+            next_bday = _dt.date(on.year + 1, 2, 28)
+    return (f"{years}", "years old",
+            [f"{years}", f"{months}", f"{days}", f"{total_days:,}",
+             next_bday.strftime("%a %d %b %Y")],
+            f"Born on a {dob.strftime('%A')}.")
+
+
+def _time_zones(v, fmt):
+    raw_time, day = v["Time (HH:MM)"], v["Date"]
+    if not raw_time or day is None:
+        return None
+    try:
+        hour, minute = (int(p) for p in raw_time.strip().split(":"))
+        moment = _dt.datetime(day.year, day.month, day.day, hour, minute)
+    except (ValueError, AttributeError):
+        return None
+    source = moment.replace(tzinfo=_zone(v["From zone"]))
+    target = source.astimezone(_zone(v["To zone"]))
+    shift = (target.date() - moment.date()).days
+    shift_text = "same day" if shift == 0 else \
+        ("next day" if shift == 1 else "previous day" if shift == -1
+         else f"{shift:+d} days")
+    note = "" if ZONEINFO_OK else \
+        "Standard-time offsets — install tzdata for daylight-saving rules."
+    return (target.strftime("%H:%M"), v["To zone"].split("/")[-1].replace("_", " "),
+            [target.strftime("%H:%M"), shift_text,
+             f"UTC{source.strftime('%z')[:3]}:{source.strftime('%z')[3:]}",
+             f"UTC{target.strftime('%z')[:3]}:{target.strftime('%z')[3:]}"],
+            note)
+
+
+DATE_CALCULATORS = {
+    "Days Between": {
+        "fields": [date_field("From"), date_field("To")],
+        "rows": ["Total days", "Weeks and days", "Weekdays (Mon–Fri)",
+                 "Weekend days"],
+        "compute": _days_between,
+        "about": "How many days between two dates, split into weeks, "
+                 "weekdays and weekend days.",
+    },
+    "Add or Subtract Days": {
+        "fields": [date_field("Start date"), num("Days"),
+                   choice("Counting", ["Calendar days",
+                                       "Business days (skip weekends)"],
+                          "Calendar days")],
+        "rows": ["Result", "Weekday", "Days counted"],
+        "compute": _add_days,
+        "about": "The date a number of days before or after a start date — "
+                 "deadlines, notice periods, countdowns.",
+    },
+    "Age Calculator": {
+        "fields": [date_field("Date of birth", default="2005-01-01"),
+                   date_field("On date")],
+        "rows": ["Years", "Months", "Days", "Total days", "Next birthday"],
+        "compute": _age,
+        "about": "Exact age in years, months and days, plus total days "
+                 "alive and the next birthday.",
+    },
+    "Time Zones": {
+        "fields": [text("Time (HH:MM)", "12:00"), date_field("Date"),
+                   choice("From zone", ZONES, "Europe/London"),
+                   choice("To zone", ZONES, "America/New_York")],
+        "rows": ["Converted time", "Day shift", "From offset", "To offset"],
+        "compute": _time_zones,
+        "about": "What a time in one place is in another — calls, flights "
+                 "and kick-offs abroad.",
+    },
+}
+
+
+# ---------------------------------------------------------------------------
+# Extra Money calculators
+# ---------------------------------------------------------------------------
+
+def _mortgage(v, fmt):
+    price, deposit = v["Price (£)"], v["Deposit (£)"]
+    rate, years = v["Annual rate (%)"], v["Years"]
+    if None in (price, deposit, rate, years) or years <= 0 or price <= deposit:
+        return None
+    loan = price - deposit
+    i = rate / 100 / 12
+    n = int(years * 12)
+    monthly = loan / n if i == 0 else loan * i / (1 - (1 + i) ** -n)
+    total = monthly * n
+    return (f"£{monthly:,.2f}", "per month",
+            [f"£{loan:,.0f}", f"£{monthly:,.2f}", f"£{total:,.0f}",
+             f"£{total - loan:,.0f}", f"{deposit / price * 100:.1f}%"],
+            "Repayment mortgage, fixed rate for the whole term.")
+
+
+def _vat(v, fmt):
+    amount, rate = v["Amount (£)"], v["Rate (%)"]
+    if amount is None or rate is None:
+        return None
+    if v["Direction"] == "Add VAT (net → gross)":
+        net, tax = amount, amount * rate / 100
+    else:
+        net, tax = amount / (1 + rate / 100), amount - amount / (1 + rate / 100)
+    return (f"£{net + tax:,.2f}", "gross",
+            [f"£{net:,.2f}", f"£{tax:,.2f}", f"£{net + tax:,.2f}"],
+            f"VAT at {rate:g}%.")
+
+
+def _unit_price(v, fmt):
+    price, size = v["Price (£)"], v["Size"]
+    if price is None or size is None or size <= 0:
+        return None
+    unit = v["Size unit"]
+    if unit == "items":
+        per = price / size
+        return (f"£{per:,.2f}", "per item",
+                ["—", "—", "—", f"£{per:,.2f}"],
+                "Cost of each individual item.")
+    base = size * (1000 if unit in ("kilograms (kg)", "litres (L)") else 1)
+    per_100 = price / base * 100
+    per_1000 = price / base * 1000
+    per_1 = price / base
+    big_label = "kg" if "gram" in unit or "kilo" in unit else "litre"
+    return (f"£{per_100:,.2f}", f"per 100 {'g' if big_label == 'kg' else 'ml'}",
+            [f"£{per_100:,.2f}", f"£{per_1000:,.2f}", f"£{per_1:,.4f}", "—"],
+            f"The supermarket shelf-edge comparison: price per {big_label}.")
+
+
+MONEY_CALCULATORS["Mortgage"] = {
+    "fields": [num("Price (£)"), num("Deposit (£)"), num("Annual rate (%)"),
+               num("Years")],
+    "rows": ["Loan amount", "Monthly payment", "Total repaid",
+             "Total interest", "Deposit %"],
+    "compute": _mortgage,
+    "about": "Monthly repayment on a mortgage after the deposit, with the "
+             "total interest over the term.",
+}
+MONEY_CALCULATORS["VAT"] = {
+    "fields": [num("Amount (£)"), num("Rate (%)", "20"),
+               choice("Direction", ["Add VAT (net → gross)",
+                                    "Remove VAT (gross → net)"],
+                      "Add VAT (net → gross)")],
+    "rows": ["Net", "VAT amount", "Gross"],
+    "compute": _vat,
+    "about": "Add VAT to a net price or strip it back out of a gross one "
+             "(UK standard rate 20%).",
+}
+MONEY_CALCULATORS["Unit Price"] = {
+    "fields": [num("Price (£)"), num("Size"),
+               choice("Size unit", ["grams (g)", "kilograms (kg)",
+                                    "millilitres (ml)", "litres (L)", "items"],
+                      "grams (g)")],
+    "rows": ["Per 100 g / ml", "Per kg / litre", "Per g / ml", "Per item"],
+    "compute": _unit_price,
+    "about": "Price per 100 g, per kilo or per item — the fair way to "
+             "compare pack sizes.",
+}
+
+
+# ---------------------------------------------------------------------------
+# Extra Workshop calculators
+# ---------------------------------------------------------------------------
+
+def _square_footage(v, fmt):
+    length, width = v["Length"], v["Width"]
+    if length is None or width is None:
+        return None
+    factor = 1 if v["Unit"] == "metres" else 0.3048
+    area_m2 = length * factor * width * factor
+    return (fmt(area_m2 / factor ** 2), f"{v['Unit']}²",
+            [fmt(area_m2), fmt(area_m2 / 0.09290304), fmt(area_m2 / 0.83612736)],
+            "Length × width. For a room, measure the longest walls.")
+
+
+def _paint(v, fmt):
+    length, width, height = v["Room length (m)"], v["Room width (m)"], \
+        v["Ceiling height (m)"]
+    if None in (length, width, height):
+        return None
+    coats = int(v["Coats"])
+    coverage = v["Coverage (m² per litre)"] or 10
+    walls = 2 * (length + width) * height * 0.9  # less 10% doors/windows
+    litres = walls * coats / coverage
+    import math as _math
+    return (fmt(litres), "litres",
+            [fmt(walls), fmt(litres), f"{_math.ceil(litres / 2.5)}",
+             f"{_math.ceil(litres / 5)}"],
+            "Walls only, less 10% for doors and windows.")
+
+
+def _concrete(v, fmt):
+    length, width, depth = v["Length (m)"], v["Width (m)"], v["Depth (cm)"]
+    if None in (length, width, depth):
+        return None
+    import math as _math
+    volume = length * width * depth / 100
+    return (fmt(volume), "m³",
+            [fmt(volume), f"{_math.ceil(volume / 0.011)}",
+             f"{volume * 2400:,.0f}"],
+            "One 20 kg premix bag makes about 0.011 m³.")
+
+
+def _voltage_divider(v, fmt):
+    vin, r1, r2 = v["Input voltage (V)"], v["R1 (Ω)"], v["R2 (Ω)"]
+    if None in (vin, r1, r2) or (r1 + r2) == 0:
+        return None
+    vout = vin * r2 / (r1 + r2)
+    current = vin / (r1 + r2)
+    return (fmt(vout), "volts out",
+            [fmt(vout), fmt(current * 1000), fmt(vout * current * 1000)],
+            "Vout = Vin × R2 ÷ (R1 + R2).")
+
+
+E12 = [10, 12, 15, 18, 22, 27, 33, 39, 47, 56, 68, 82]
+LED_VF = {"Red": 2.0, "Orange": 2.1, "Yellow": 2.1, "Green": 3.0,
+          "Blue": 3.2, "White": 3.2}
+
+
+def _led_resistor(v, fmt):
+    supply, current_ma = v["Supply (V)"], v["Current (mA)"]
+    if supply is None or current_ma is None or current_ma <= 0:
+        return None
+    vf = LED_VF[v["LED colour"]]
+    if supply <= vf:
+        return None
+    resistance = (supply - vf) / (current_ma / 1000)
+    nearest = None
+    for power in range(-1, 7):
+        for base in E12:
+            candidate = base * 10 ** power
+            if candidate >= resistance:
+                nearest = candidate
+                break
+        if nearest:
+            break
+    actual = (supply - vf) / nearest * 1000 if nearest else 0
+    return (fmt(resistance), "ohms",
+            [fmt(resistance), f"{nearest:g} Ω" if nearest else "—",
+             fmt((supply - vf) * current_ma / 1000 * 1000), fmt(actual)],
+            "Nearest E12 at or above the calculated value, so the LED "
+            "never gets more than its rated current.")
+
+
+def _resistors(v, fmt):
+    raw = v["Resistances (Ω)"]
+    if not raw:
+        return None
+    try:
+        values = [float(p) for p in raw.replace(";", ",").split(",")
+                  if p.strip()]
+    except ValueError:
+        return None
+    if not values or any(x <= 0 for x in values):
+        return None
+    if v["Arrangement"] == "Series":
+        result = sum(values)
+    else:
+        result = 1 / sum(1 / x for x in values)
+    return (fmt(result), "ohms equivalent",
+            [fmt(result), f"{len(values)}", fmt(min(values)), fmt(max(values))],
+            "Series adds up; parallel is always less than the smallest.")
+
+
+def _kwh_cost(v, fmt):
+    watts, hours = v["Power (W)"], v["Hours per day"]
+    if watts is None or hours is None:
+        return None
+    days = v["Days"] or 30
+    price = v["Price per kWh (p)"] or 24.5
+    kwh = watts / 1000 * hours * days
+    cost = kwh * price / 100
+    return (f"£{cost:,.2f}", f"over {days:g} days",
+            [fmt(kwh), f"£{cost:,.2f}", f"£{cost / days:,.2f}"],
+            "What an appliance or the printer actually costs to run.")
+
+
+def _filament_length(v, fmt):
+    grams = v["Weight (g)"]
+    if grams is None:
+        return None
+    density = FILAMENTS[v["Material"]]
+    per_metre = density * 2.405  # grams per metre of 1.75 mm filament
+    metres = grams / per_metre
+    total = v["Spool total weight (g)"]
+    if total is None:
+        rows = [fmt(metres), "—", "—", "—"]
+        note = "Add the spool's total weight to see what's left on it."
+    else:
+        empty = v["Empty spool weight (g)"] or 200
+        left = max(total - empty, 0)
+        rows = [fmt(metres), fmt(left), fmt(left / per_metre),
+                f"{left // 25:.0f}"]
+        note = "Spool weight includes the empty spool itself."
+    return (fmt(metres), "metres", rows, note)
+
+
+WORKSHOP_CALCULATORS["Square Footage"] = {
+    "fields": [num("Length"), num("Width"),
+               choice("Unit", ["metres", "feet"], "metres")],
+    "rows": ["Area (m²)", "Area (ft²)", "Area (yd²)"],
+    "compute": _square_footage,
+    "about": "Floor or wall area in square metres, feet and yards — "
+             "flooring, turf, decking.",
+}
+WORKSHOP_CALCULATORS["Paint Calculator"] = {
+    "fields": [num("Room length (m)"), num("Room width (m)"),
+               num("Ceiling height (m)"),
+               choice("Coats", ["1", "2", "3"], "2"),
+               num("Coverage (m² per litre)", optional=True)],
+    "rows": ["Wall area (m²)", "Paint needed (L)", "2.5 L tins", "5 L tins"],
+    "compute": _paint,
+    "about": "How much paint a room's walls need, and how many tins "
+             "that is. Typical coverage 10 m² per litre.",
+}
+WORKSHOP_CALCULATORS["Concrete Calculator"] = {
+    "fields": [num("Length (m)"), num("Width (m)"), num("Depth (cm)")],
+    "rows": ["Volume (m³)", "20 kg bags", "Concrete weight (kg)"],
+    "compute": _concrete,
+    "about": "Volume of a slab or base, and how many premix bags "
+             "that takes.",
+}
+WORKSHOP_CALCULATORS["Voltage Divider"] = {
+    "fields": [num("Input voltage (V)"), num("R1 (Ω)"), num("R2 (Ω)")],
+    "rows": ["Output (V)", "Current (mA)", "Power in R2 (mW)"],
+    "compute": _voltage_divider,
+    "about": "Two resistors in series split a voltage — sensor inputs, "
+             "level shifting, biasing.",
+}
+WORKSHOP_CALCULATORS["LED Resistor"] = {
+    "fields": [num("Supply (V)"), choice("LED colour", list(LED_VF), "Red"),
+               num("Current (mA)", "20")],
+    "rows": ["Resistor (Ω)", "Nearest E12", "Resistor power (mW)",
+             "Actual current (mA)"],
+    "compute": _led_resistor,
+    "about": "The series resistor an LED needs, rounded up to the "
+             "nearest standard E12 value.",
+}
+WORKSHOP_CALCULATORS["Resistors in Series / Parallel"] = {
+    "fields": [text("Resistances (Ω)"),
+               choice("Arrangement", ["Parallel", "Series"], "Parallel")],
+    "rows": ["Equivalent (Ω)", "Count", "Smallest (Ω)", "Largest (Ω)"],
+    "compute": _resistors,
+    "about": "Combined resistance of a comma-separated list, in series "
+             "or parallel.",
+}
+WORKSHOP_CALCULATORS["Electricity Cost"] = {
+    "fields": [num("Power (W)"), num("Hours per day"),
+               num("Days", optional=True),
+               num("Price per kWh (p)", optional=True)],
+    "rows": ["Energy (kWh)", "Total cost", "Cost per day"],
+    "compute": _kwh_cost,
+    "about": "Running cost of anything electrical — the printer, a "
+             "heater, a PC. UK price cap is around 24.5p per kWh.",
+}
+WORKSHOP_CALCULATORS["Filament Length & Spool"] = {
+    "fields": [choice("Material", list(FILAMENTS), "PETG"),
+               num("Weight (g)"), num("Spool total weight (g)", optional=True),
+               num("Empty spool weight (g)", optional=True)],
+    "rows": ["Length (m)", "Filament on spool (g)", "Length on spool (m)",
+             "25 g prints from spool"],
+    "compute": _filament_length,
+    "about": "Metres in a weight of 1.75 mm filament, and how much is "
+             "left on a part-used spool.",
+}
+
+
+# ---------------------------------------------------------------------------
+# Extra Sport calculators
+# ---------------------------------------------------------------------------
+
+def _parse_time_text(raw):
+    if raw is None:
+        return None
+    raw = str(raw).strip()
+    if not raw:
+        return None
+    try:
+        if ":" in raw:
+            parts = [float(p) for p in raw.split(":")]
+            if len(parts) == 2:
+                return parts[0] * 60 + parts[1]
+            if len(parts) == 3:
+                return parts[0] * 3600 + parts[1] * 60 + parts[2]
+            return None
+        return float(raw) * 60
+    except ValueError:
+        return None
+
+
+def _fmt_clock(seconds):
+    seconds = int(round(seconds))
+    if seconds >= 3600:
+        return f"{seconds // 3600}:{(seconds % 3600) // 60:02d}:{seconds % 60:02d}"
+    return f"{seconds // 60}:{seconds % 60:02d}"
+
+
+def _race_splits(v, fmt):
+    seconds = _parse_time_text(v["Target time"])
+    if seconds is None:
+        return None
+    distances = {"5K": 5.0, "10K": 10.0, "Half marathon": 21.0975,
+                 "Marathon": 42.195}
+    distance = v["Custom distance (km)"] or distances[v["Distance"]]
+    pace_km = seconds / distance
+    rows = [_fmt_clock(pace_km), _fmt_clock(pace_km * 1.609344)]
+    for mark in (5, 10, 15, 20, 25, 30, 35, 40):
+        rows.append(_fmt_clock(pace_km * mark) if mark < distance else "—")
+    rows.append(_fmt_clock(seconds / 2))
+    rows.append(_fmt_clock(seconds))
+    return (_fmt_clock(seconds), f"for {distance:g} km", rows,
+            "Even splits — the steady way to run it.")
+
+
+def _fantasy_points(v, fmt):
+    def val(label):
+        return v[label] or 0
+
+    scoring = v["Scoring"]
+    reception_pts = {"Standard": 0, "Half PPR": 0.5, "PPR": 1.0}[scoring]
+    passing = val("Passing yards") * 0.04 + val("Passing TDs") * 4 \
+        - val("Interceptions thrown") * 2
+    rushing = val("Rushing yards") * 0.1 + val("Rushing TDs") * 6
+    receiving = val("Receiving yards") * 0.1 + val("Receiving TDs") * 6 \
+        + val("Receptions") * reception_pts
+    turnovers = -val("Fumbles lost") * 2
+    total = passing + rushing + receiving + turnovers
+    return (f"{total:.1f}", "fantasy points",
+            [f"{passing:.1f}", f"{rushing:.1f}", f"{receiving:.1f}",
+             f"{turnovers:.1f}", f"{total:.1f}"],
+            f"{scoring} scoring: 25 pass yds = 1 pt, INTs and fumbles −2.")
+
+
+SPORT_CALCULATORS["Race Splits"] = {
+    "fields": [choice("Distance", ["5K", "10K", "Half marathon", "Marathon"],
+                      "10K"),
+               text("Target time", "52:12"),
+               num("Custom distance (km)", optional=True)],
+    "rows": ["Pace per km", "Pace per mile", "5 km", "10 km", "15 km",
+             "20 km", "25 km", "30 km", "35 km", "40 km", "Halfway",
+             "Finish"],
+    "compute": _race_splits,
+    "about": "Even-split times for a target finish — what the clock "
+             "should say at each marker.",
+}
+SPORT_CALCULATORS["Fantasy Points"] = {
+    "fields": [choice("Scoring", ["Standard", "Half PPR", "PPR"], "PPR"),
+               num("Passing yards", optional=True),
+               num("Passing TDs", optional=True),
+               num("Interceptions thrown", optional=True),
+               num("Rushing yards", optional=True),
+               num("Rushing TDs", optional=True),
+               num("Receptions", optional=True),
+               num("Receiving yards", optional=True),
+               num("Receiving TDs", optional=True),
+               num("Fumbles lost", optional=True)],
+    "rows": ["Passing", "Rushing", "Receiving", "Turnovers", "Total"],
+    "compute": _fantasy_points,
+    "about": "NFL fantasy points for a stat line, in Standard, Half "
+             "PPR or full PPR scoring.",
+}
+
+
+# ---------------------------------------------------------------------------
+# Formula lines (shown with the user's own numbers substituted in)
+# ---------------------------------------------------------------------------
+
+FORMULAS = {
+    "BMI": "BMI = {Weight (kg)} ÷ ({Height (cm)} ÷ 100)²",
+    "BMR": "Mifflin-St Jeor: 10×{Weight (kg)} + 6.25×{Height (cm)} − 5×{Age} ± constant",
+    "TDEE & Calories": "TDEE = BMR × the {Activity level} activity factor",
+    "Body Fat": "US Navy log formula from neck, waist and height",
+    "Ideal Weight": "Devine: base weight + 2.3 kg per inch over 5 ft",
+    "Macros": "{Daily calories (kcal)} kcal split as {Split}",
+    "Protein": "{Weight (kg)} kg × the {Goal} protein rate",
+    "Water Intake": "35 ml × {Weight (kg)} kg, + 0.35 L per 30 min of exercise",
+    "One-Rep Max": "Epley: {Weight lifted (kg)} × (1 + {Reps} ÷ 30)",
+    "Weight Change": "{Current weight (kg)} − {Start weight (kg)} kg",
+    "Compound Interest": "Balance = £{Starting amount (£)} grown monthly at {Annual return (%)}% over {Years} years",
+    "Savings Goal": "Monthly payment to reach £{Target (£)} in {Years} years at {Annual return (%)}%",
+    "Salary Converter": "Annual = hourly × {Hours per week} h/week × 52 weeks",
+    "Percentage": "{Calculation}: {First value} and {Second value}",
+    "Tip & Split": "£{Bill (£)} + {Tip (%)}%, split {People} ways",
+    "Discount & VAT": "£{Price (£)} less {Discount (%)}%, with 20% VAT shown",
+    "Loan Payment": "£{Loan amount (£)} over {Years} years at {Annual rate (%)}% (annuity formula)",
+    "ROI": "({Amount returned (£)} − {Amount invested (£)}) ÷ {Amount invested (£)} × 100",
+    "Pay Rise": "{Current salary (£)} × {Rise (%)}% rise",
+    "CAGR": "({End value (£)} ÷ {Start value (£)})^(1 ÷ {Years}) − 1",
+    "Rule of 72": "Years to double ≈ 72 ÷ {Annual return (%)}",
+    "Inflation": "£{Amount (£)} × (1 + {Inflation (%)}%)^{Years}",
+    "Mortgage": "Loan £{Price (£)} − £{Deposit (£)}, {Years} years at {Annual rate (%)}%",
+    "VAT": "{Direction} at {Rate (%)}% on £{Amount (£)}",
+    "Unit Price": "£{Price (£)} ÷ {Size} {Size unit}",
+    "Race Predictor": "Riegel: T2 = T1 × (D2 ÷ D1)^1.06",
+    "VO2 Max": "Daniels & Gilbert from {Distance (km)} km in {Time (minutes)} min",
+    "Heart Rate Zones": "Karvonen: max HR = 220 − {Age}; zones from resting {Resting heart rate}",
+    "Calories Burned": "{Activity} METs × {Weight (kg)} kg × {Minutes} minutes",
+    "Elo Rating": "Expected = 1 ÷ (1 + 10^(({Opponent rating} − {Your rating}) ÷ 400)), K = {K factor}",
+    "Passer Rating": "NFL formula: {Completions}/{Attempts}, {Yards} yds, {Touchdowns} TD, {Interceptions} INT",
+    "Steps": "{Steps} steps × {Stride length (cm)} cm stride",
+    "Pace": "{Distance (km)} km — pace per km and per mile",
+    "Race Splits": "Even splits for {Distance} in {Target time}",
+    "Fantasy Points": "{Scoring} scoring",
+    "Grams to Cups": "{Ingredient} — grams per US cup from its density",
+    "Oven Temperature": "°F = °C × 9/5 + 32 · Gas Mark ≈ (°F − 250) ÷ 25",
+    "Recipe Scaler": "{Ingredient amount} × {You want servings} ÷ {Recipe serves}",
+    "Rice & Pasta": "{Food}: rice cooks to ×2.9, pasta to ×2.3 of dry weight",
+    "Statistics": "Mean, median and spread of the numbers given",
+    "Quadratic Solver": "x = (−{b} ± √({b}² − 4·{a}·{c})) ÷ 2·{a}",
+    "Ohm's Law": "V = I × R · P = V × I",
+    "Filament Cost": "{Filament used (g)} g of {Material} from a £{Spool price (£)} spool",
+    "Resistor Code": "{Band 1} {Band 2} × {Multiplier band}, {Tolerance band}",
+    "Voltage Divider": "Vout = {Input voltage (V)} × {R2 (Ω)} ÷ ({R1 (Ω)} + {R2 (Ω)})",
+    "LED Resistor": "R = ({Supply (V)} − LED drop) ÷ ({Current (mA)} mA)",
+    "Electricity Cost": "{Power (W)} W × {Hours per day} h/day at {Price per kWh (p)}p per kWh",
+    "Filament Length & Spool": "Length = weight ÷ (density × 2.405 g per metre)",
+    "Square Footage": "{Length} × {Width} {Unit}",
+    "Paint Calculator": "Walls = 2 × ({Room length (m)} + {Room width (m)}) × {Ceiling height (m)}, less 10%",
+    "Concrete Calculator": "{Length (m)} × {Width (m)} × {Depth (cm)} cm deep",
+    "Days Between": "{From} → {To}",
+    "Add or Subtract Days": "{Start date} ± {Days} {Counting}",
+    "Age Calculator": "{Date of birth} → {On date}",
+    "Time Zones": "{Time (HH:MM)} {From zone} → {To zone}",
+}
+
+# Fields that get a what-if slider under their entry: (calculator, field)
+SLIDERS = {
+    ("Compound Interest", "Annual return (%)"): (0, 20),
+    ("Compound Interest", "Years"): (1, 40),
+    ("Savings Goal", "Annual return (%)"): (0, 20),
+    ("Savings Goal", "Years"): (1, 40),
+    ("Loan Payment", "Annual rate (%)"): (0, 20),
+    ("Loan Payment", "Years"): (1, 40),
+    ("Mortgage", "Annual rate (%)"): (0, 15),
+    ("Mortgage", "Years"): (5, 40),
+    ("BMI", "Weight (kg)"): (30, 200),
+    ("BMI", "Height (cm)"): (120, 220),
+    ("Macros", "Daily calories (kcal)"): (1000, 5000),
+    ("Protein", "Weight (kg)"): (30, 200),
+    ("Water Intake", "Weight (kg)"): (30, 200),
+    ("Inflation", "Inflation (%)"): (0, 20),
+    ("Inflation", "Years"): (1, 50),
+    ("Rule of 72", "Annual return (%)"): (1, 30),
+    ("Pay Rise", "Rise (%)"): (0, 30),
+    ("Discount & VAT", "Discount (%)"): (0, 90),
+    ("Tip & Split", "Tip (%)"): (0, 40),
+    ("VAT", "Rate (%)"): (0, 30),
+    ("CAGR", "Years"): (1, 40),
+}
