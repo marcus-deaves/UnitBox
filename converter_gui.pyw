@@ -204,7 +204,7 @@ class ConverterApp(ctk.CTk):
         self.selection = "Pressure"
         # persisted state: pins, history, last inputs, currency rates
         self._state = self._load_state()
-        if self._state.get("theme") == "light":
+        if self._resolved_theme() == "light":
             globals().update(PALETTES["light"])
             self.configure(fg_color=BG)
         self.pins = self._state.get("pins", [])
@@ -271,6 +271,8 @@ class ConverterApp(ctk.CTk):
                 pass
         self.bind("<Configure>", self._on_resize)
         self.bind_all("<Control-MouseWheel>", self._on_ctrl_wheel)
+        self.bind_all("<Alt-s>", lambda _e: self._swap_shortcut())
+        self.bind_all("<Alt-S>", lambda _e: self._swap_shortcut())
         self.bind_all("<Control-k>", lambda _e: self._open_quick())
         self.bind_all("<Control-K>", lambda _e: self._open_quick())
         self.bind_all("<Control-h>", lambda _e: self._open_history())
@@ -751,6 +753,9 @@ class ConverterApp(ctk.CTk):
         menu.grid(row=row, column=colbase + 1, sticky="ew",
                   padx=(0, 16), pady=5)
         parent.grid_columnconfigure(colbase + 1, weight=1)
+        if not hasattr(self, "_picker_menus"):
+            self._picker_menus = {}
+        self._picker_menus[label_text] = menu
         return variable
 
     # --- mode / selection ---------------------------------------------------------
@@ -787,6 +792,7 @@ class ConverterApp(ctk.CTk):
         self.calc_widgets = []
         self._slider_pairs = []
         self.pair_widgets = []
+        self._picker_menus = {}
         self._dynamic_names = None
         if self.mode == "Engineering":
             self._build_eng_controls()
@@ -1063,13 +1069,31 @@ class ConverterApp(ctk.CTk):
 
     # --- settings: theme, units, startup, profile, zoom ---------------------
 
+    @staticmethod
+    def _system_theme():
+        """The OS light/dark choice on Windows; dark anywhere else."""
+        try:
+            import winreg
+            key = winreg.OpenKey(
+                winreg.HKEY_CURRENT_USER,
+                r"Software\Microsoft\Windows\CurrentVersion\Themes"
+                r"\Personalize")
+            value, _kind = winreg.QueryValueEx(key, "AppsUseLightTheme")
+            return "light" if value == 1 else "dark"
+        except Exception:
+            return "dark"
+
+    def _resolved_theme(self):
+        setting = self._state.get("theme", "dark")
+        return self._system_theme() if setting == "system" else setting
+
     def _refresh_setting_buttons(self):
         theme = self._state.get("theme", "dark")
         units = self._state.get("units_pref", "Metric")
         startup = self._state.get("startup_mode") or "Last used"
         profile = self._state.get("profile") or {}
         self.theme_button.configure(
-            text=f"Theme: {'Light' if theme == 'light' else 'Dark'}")
+            text=f"Theme: {theme.capitalize()}")
         self.units_button.configure(text=f"Units: {units} first")
         self.start_button.configure(text=f"Start in: {startup}")
         self.profile_button.configure(
@@ -1080,12 +1104,16 @@ class ConverterApp(ctk.CTk):
         self.configure(fg_color=BG)
 
     def _toggle_theme(self):
-        theme = "light" if self._state.get("theme", "dark") == "dark" \
-            else "dark"
-        self._state["theme"] = theme
+        order = ["dark", "light", "system"]
+        current = self._state.get("theme", "dark")
+        self._state["theme"] = order[(order.index(current) + 1) % 3]
         self._save_state()
+        self._refresh_setting_buttons()
+        resolved = self._resolved_theme()
+        if PALETTES[resolved]["BG"] == BG:
+            return  # palette unchanged (e.g. System already matches)
         self._persist_now()
-        self._set_palette(theme)
+        self._set_palette(resolved)
         for child in self.winfo_children():
             child.destroy()
         self._table_visible = False
@@ -1117,6 +1145,12 @@ class ConverterApp(ctk.CTk):
             self._state["startup_mode"] = nxt
         self._save_state()
         self._refresh_setting_buttons()
+
+    def _swap_shortcut(self):
+        if self.mode == "Engineering":
+            self.swap_units()
+        elif self.mode == "Money" and self.selection == CURRENCY_ITEM:
+            self._swap_currencies()
 
     def _on_ctrl_wheel(self, event):
         zoom = float(self._state.get("zoom", 1.0))
@@ -1590,11 +1624,27 @@ class ConverterApp(ctk.CTk):
         else:
             self._update_calc()
 
-    def _update_engineering(self):
+    def _num_or_expr(self, raw):
+        """Parse a number — or a small expression like 150*1.2 or 500/2,
+        evaluated with the quick bar's bounded evaluator."""
+        raw = (raw or "").strip()
+        if not raw:
+            return None
         try:
-            values = [float(entry.get()) for entry in self.entries]
-        except (ValueError, IndexError):
-            values = []
+            return float(raw)
+        except ValueError:
+            pass
+        if re.fullmatch(r"[\d\s.+\-*/%()^]+", raw) and \
+                any(op in raw for op in "+-*/%"):
+            try:
+                return float(self._eval_arith(
+                    ast.parse(raw.replace("^", "**"), mode="eval")))
+            except Exception:
+                return None
+        return None
+
+    def _update_engineering(self):
+        values = [self._num_or_expr(entry.get()) for entry in self.entries]
         if not values or any(v is None for v in values):
             self.readout.configure(text="—")
             self.readout_unit_label.configure(text="")
@@ -1625,7 +1675,20 @@ class ConverterApp(ctk.CTk):
             self._schedule_persist(f"{self.pair_var.get()}: {headline} {unit}".strip())
             return
         if category == "Temperature":
-            result = convert_temperature(values[0], self.from_var.get(),
+            source = self.from_var.get()
+            celsius = (values[0] - 32.0) * 5.0 / 9.0 \
+                if source == "fahrenheit" else \
+                values[0] - 273.15 if source == "kelvin" else values[0]
+            if celsius < -273.15 - 1e-9:
+                self.readout.configure(text="—")
+                self.readout_unit_label.configure(text="")
+                self.note_label.configure(
+                    text="Below absolute zero (−273.15 °C) — nothing can "
+                         "be colder than that.")
+                self._set_table(None)
+                self._set_chart(None)
+                return
+            result = convert_temperature(values[0], source,
                                          self.to_var.get())
             unit = self.to_var.get()
         else:
@@ -1675,10 +1738,8 @@ class ConverterApp(ctk.CTk):
                     if not field["optional"]:
                         valid = False
                 else:
-                    try:
-                        values[field["label"]] = float(raw)
-                    except ValueError:
-                        values[field["label"]] = None
+                    values[field["label"]] = self._num_or_expr(raw)
+                    if values[field["label"]] is None:
                         valid = False
         result = spec["compute"](values, self._fmt) if valid else None
         if result is None:
@@ -1761,20 +1822,42 @@ class ConverterApp(ctk.CTk):
         self.cur_to.set(source)
         self.update_result()
 
+    def _filter_currencies(self, *_args):
+        query = self.cur_filter.get().strip().upper()
+        options = self._currency_options()
+        if query:
+            options = [code for code in options if query in code] or options
+        for label in ("From", "To"):
+            menu = self._picker_menus.get(label)
+            if menu is not None:
+                menu.configure(values=options)
+
     def _build_currency_panel(self):
-        self.cur_amount = self._entry(self.panel, 0, "Amount")
+        ctk.CTkLabel(self.panel, text="Filter currencies",
+                     font=self.font_label, text_color=SECONDARY,
+                     anchor="w", width=212).grid(
+                         row=0, column=0, sticky="w", padx=(16, 8), pady=5)
+        self.cur_filter = ctk.CTkEntry(
+            self.panel, font=self.font_entry, height=38, corner_radius=9,
+            fg_color=CONTROL, border_width=0, text_color=TEXT,
+            placeholder_text="Type to filter the lists below…")
+        self.cur_filter.grid(row=0, column=1, sticky="ew",
+                             padx=(0, 16), pady=5)
+        self.panel.grid_columnconfigure(1, weight=1)
+        self.cur_filter.bind("<KeyRelease>", self._filter_currencies)
+        self.cur_amount = self._entry(self.panel, 1, "Amount")
         self.entries.append(self.cur_amount)
         options = self._currency_options()
         self.cur_from = self._picker_row(
-            self.panel, 1, "From", options,
+            self.panel, 2, "From", options,
             default_index=options.index("GBP") if "GBP" in options else 0)
         self.cur_to = self._picker_row(
-            self.panel, 2, "To", options,
+            self.panel, 3, "To", options,
             default_index=options.index("USD") if "USD" in options else 1)
-        self.cur_custom = self._entry(self.panel, 3, "Custom rate (optional)")
+        self.cur_custom = self._entry(self.panel, 4, "Custom rate (optional)")
         self.entries.append(self.cur_custom)
         row = ctk.CTkFrame(self.panel, fg_color="transparent")
-        row.grid(row=4, column=1, sticky="w", padx=(0, 16), pady=(2, 8))
+        row.grid(row=5, column=1, sticky="w", padx=(0, 16), pady=(2, 8))
         ctk.CTkButton(row, text="Refresh rates", width=120, height=32,
                       corner_radius=8, fg_color=CONTROL,
                       hover_color="#48484a", text_color=TEXT,
@@ -1839,17 +1922,12 @@ class ConverterApp(ctk.CTk):
 
     def _update_currency(self):
         try:
-            amount = float(self.cur_amount.get())
-        except (ValueError, AttributeError):
+            amount = self._num_or_expr(self.cur_amount.get())
+        except AttributeError:
             amount = None
         custom_raw = self.cur_custom.get().strip() \
             if hasattr(self, "cur_custom") else ""
-        custom = None
-        if custom_raw:
-            try:
-                custom = float(custom_raw)
-            except ValueError:
-                custom = None
+        custom = self._num_or_expr(custom_raw) if custom_raw else None
         source, target = self.cur_from.get(), self.cur_to.get()
         rate = custom
         if rate is None and self.rates_cache:
@@ -2061,6 +2139,25 @@ class ConverterApp(ctk.CTk):
                 return (display, ("jump-convert", category, value,
                                   source[1], target[1]))
             return None
+        compound = re.fullmatch(
+            r"(\d+(?:\.\d+)?)\s*(?:ft|feet)\s*(\d+(?:\.\d+)?)\s*(?:in|inches)",
+            text)
+        if compound:
+            feet, inches = float(compound.group(1)), float(compound.group(2))
+            metres = feet_inches_to_metres(feet, inches)
+            display = (f"{feet:g} ft {inches:g} in = {metres:,.4g} m "
+                       f"({feet * 12 + inches:g} in total)")
+            return (display, ("jump-convert", "Length", metres,
+                              "metres", "feet"))
+        compound = re.fullmatch(
+            r"(\d+(?:\.\d+)?)\s*(?:st|stone)\s*(\d+(?:\.\d+)?)\s*(?:lb|lbs|pounds)",
+            text)
+        if compound:
+            stone, pounds = float(compound.group(1)), float(compound.group(2))
+            kilos = stone_pounds_to_kilograms(stone, pounds)
+            display = (f"{stone:g} st {pounds:g} lb = {kilos:,.4g} kg")
+            return (display, ("jump-convert", "Mass", kilos,
+                              "kilograms", "pounds"))
         arith = text.replace("^", "**")
         if re.fullmatch(r"[\d\s.+\-*/%()]+", arith) and \
                 any(op in arith for op in "+-*/%"):
