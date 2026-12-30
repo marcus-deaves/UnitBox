@@ -581,8 +581,10 @@ class ConverterApp(tk.Tk):
             return
         width = max(self.chart_frame.winfo_width(), 240)
         self._chart_drawn_size = (width, self.chart_frame.winfo_height())
-        self._mpl_fig.set_size_inches(width / 100, 2.16, forward=True)
-        self._mpl_fig.clf()
+        # A fresh figure every draw: reusing one across resizes left stale
+        # axes and wrong limits on newer matplotlib versions.
+        fig = Figure(figsize=(width / 100, 2.16), facecolor=PANEL)
+        self._mpl_fig = fig
         self._hover_artists = []
         self._mpl_line_data = None
         if chart["type"] == "gauge":
@@ -591,6 +593,10 @@ class ConverterApp(tk.Tk):
             self._mpl_bars(chart)
         elif chart["type"] == "line":
             self._mpl_line(chart)
+        try:
+            self._mpl_canvas.figure = fig
+        except Exception:
+            pass
         self._mpl_canvas.draw_idle()
 
     def _mpl_style_ax(self, ax):
@@ -656,6 +662,14 @@ class ConverterApp(tk.Tk):
                     color="#ff453a", fontsize=9, ha="right", va="bottom")
         ax.grid(color="#3a3a3c", linewidth=0.7)
         ax.set_axisbelow(True)
+        # Fixed limits from the data — never let autoscale wander
+        all_x = [p[0] for s in chart["series"] for p in s["points"]]
+        all_y = [p[1] for s in chart["series"] for p in s["points"]]
+        if chart.get("hline"):
+            all_y.append(chart["hline"][0])
+        x_span = (max(all_x) - min(all_x)) or 1
+        ax.set_xlim(min(all_x) - x_span * 0.02, max(all_x) + x_span * 0.02)
+        ax.set_ylim(0, max(all_y) * 1.10 if max(all_y) > 0 else 1)
         ax.yaxis.set_major_formatter(
             FuncFormatter(lambda v, _p: self._chart_value(chart, v)))
         if chart.get("x_unit") == "years":
@@ -680,7 +694,8 @@ class ConverterApp(tk.Tk):
         if data is None or event.inaxes is not data["ax"] or event.xdata is None:
             return
         chart, ax = data["chart"], data["ax"]
-        x = event.xdata
+        all_x = [p[0] for s in chart["series"] for p in s["points"]]
+        x = min(max(event.xdata, min(all_x)), max(all_x))
         self._clear_hover()
         artists = [ax.axvline(x, color="#aeaeb2", linestyle=(0, (3, 3)),
                               linewidth=1)]
