@@ -1,7 +1,7 @@
-# Weight Converter — Engineering, Body, Money, Date, Sport, Kitchen, Maths & Workshop
+# Weight Converter — Engineering, Body, Money, Date, Sport, Kitchen, Maths, Workshop & Dev
 
 A converter and calculator app that started life in 2022 as metres/feet and
-kilograms/stone. A mode menu under the title switches between eight books:
+kilograms/stone. A mode menu under the title switches between nine books:
 
 **Engineering** — the unit converter:
 
@@ -15,17 +15,24 @@ kilograms/stone. A mode menu under the title switches between eight books:
 - **Energy** — J, kJ, kWh, calories, BTU
 - **Force** — N, kN, pound-force
 - **Angle** — degrees, radians, revolutions
+- **Area** — m², cm², km², ft², in², yd², miles², acres, hectares
+- **Data Storage** — bits, bytes, KB/MB/GB/TB and KiB/MiB/GiB/TiB
+- **Density** — kg/m³, g/cm³, g/mL, kg/L, lb/ft³, lb per US gallon
+- **Flow Rate** — L/s, L/min, m³/h, US gallons/min, cubic feet/min
+- **Frequency** — Hz, kHz, MHz, GHz, rpm
 - **Temperature** — °C, °F, kelvin
 - **Classic pairs** — metres ↔ feet/inches, kilograms ↔ stone/pounds
 
 **Body** — BMI, BMR, TDEE & calories, body fat (US Navy), ideal weight,
-macros, protein, water intake, one-rep max, weight change.
+macros, protein, water intake, one-rep max, weight change, sleep cycles.
 
 **Money** — live currency converter (rates from open.er-api.com, cached
-for offline use, optional custom rate), compound interest, savings goal,
-salary converter, percentage, tip & split, discount & VAT, loan payment,
-mortgage, VAT add/remove, unit price, ROI, pay rise, CAGR, rule of 72,
-inflation.
+for offline use, optional custom rate, major-currency table), compound
+interest, savings goal, salary converter, percentage, tip & split,
+discount & VAT, loan payment, mortgage, VAT add/remove, unit price (with
+two-pack comparison), ROI, pay rise, CAGR, rule of 72, inflation, UK
+take-home pay (2025/26 tax, NI, pension, student loan), stamp duty,
+break-even, credit card payoff.
 
 **Date** — days between dates, add/subtract days (calendar or business
 days), age calculator, time zone converter. On Windows, install the
@@ -33,18 +40,26 @@ tzdata package (`py -m pip install tzdata`) for daylight-saving rules.
 
 **Sport** — race predictor (Riegel), race splits, VO2 max, heart rate
 zones, calories burned, Elo rating, NFL passer rating, fantasy points,
-steps, pace.
+steps, pace, barbell plate loader.
 
 **Kitchen** — grams to cups (per-ingredient densities), oven temperatures
-(°C / °F / Gas Mark), recipe scaler, rice & pasta yields.
+(°C / °F / Gas Mark), recipe scaler (paste the whole ingredient list),
+rice & pasta yields.
 
-**Maths** — statistics for a list of numbers, ratio, fraction, quadratic
-solver, Pythagoras.
+**Maths** — statistics for a list of numbers (mode, quartiles, both
+standard deviations, histogram chart), ratio, fraction, quadratic solver
+(with plotted parabola and complex roots), Pythagoras, base converter,
+GCD & LCM, combinations.
 
 **Workshop** — Ohm's law (any two of V/I/R/P), voltage divider, LED
 resistor, resistors in series/parallel, electricity cost, filament cost
-and filament length/spool for 3D prints, resistor colour codes, square
-footage, paint calculator, concrete calculator.
+and filament length/spool for 3D prints, resistor colour codes (reader
+and finder, with a drawn resistor), square footage, paint calculator,
+concrete calculator, battery runtime, wire gauge (AWG), 3D print job
+cost, fuel economy.
+
+**Dev** — colour converter (hex / RGB / HSL), Unix timestamp converter,
+bitwise operations, character info (codepoint, UTF-8 bytes, HTML entity).
 
 The calculator selections were picked from Omni Calculator's health, finance,
 sports, food and maths catalogues (the ones relevant to training, weight
@@ -60,9 +75,11 @@ comparison bars for TDEE, macros, one-rep max training loads and more.
 The table under the result — every unit, or a calculator's breakdown —
 and the charts only appear when the window is maximised.
 
-**Quick bar** — Ctrl+K searches every calculator, or answers directly:
-type "75 kg in lb", "20% of 85" or "12 * 9.5" and the answer appears at
-the top; Enter jumps to the full calculator with the values filled in.
+**Quick bar** — Ctrl+K searches every calculator (titles, descriptions
+and modes), or answers directly: type "75 kg in lb", "-10 c in f",
+"1200 gbp to usd", "20% of 85" or "2^10" and the answer appears at the
+top; Enter jumps to the full calculator with the values filled in, or
+copies a plain answer. Arrow keys move through the results.
 
 **History** — Ctrl+H or the History button. Every result is logged with
 its inputs; clicking an entry restores it. The app also reopens in the
@@ -74,6 +91,18 @@ sidebar. Key inputs (interest rates, years, body weight…) have what-if
 sliders under them, and most calculators show their formula with your
 numbers substituted in, under the result.
 
+**Copy All & Chain** — Copy All puts the inputs, result and full
+breakdown on the clipboard as text. Chain sends the current result
+straight into a field of another calculator (BMI's weight into Macros,
+a salary into Take-Home Pay…).
+
+**Settings (sidebar)** — My Profile stores your weight, height, age and
+sex and prefills the Body calculators. Theme switches dark/light,
+Units picks metric- or imperial-first defaults for Engineering, Start
+in chooses the mode the app opens in, and Ctrl+scroll zooms the
+interface. Wide windows (1400px+) lay calculator forms out in two
+columns.
+
 All unit factors use the exact international definitions (1 inch = 0.0254 m,
 1 pound = 0.45359237 kg, 1 stone = 14 lb, 1 mile = 1609.344 m).
 
@@ -81,17 +110,21 @@ All unit factors use the exact international definitions (1 inch = 0.0254 m,
 
 - `conversion_functions.py` — the unit tables and conversion maths
 - `calculators.py` — the calculators for Body, Money, Date & Time, Sport,
-  Kitchen, Maths and Workshop, and their formulas
-- `converter.py` — console version of the unit converter
-- `converter_gui.pyw` — GUI version: Apple-style dark interface, mode menu
-  (Engineering / Body / Money / Date / Sport / Kitchen / Maths / Workshop),
-  sidebar, grouped panels, instant live results,
+  Kitchen, Maths, Workshop and Dev, and their formulas
+- `converter.py` — console version of the unit converter; also one-shot:
+  `python converter.py 75 kilograms pounds`
+- `converter_gui.pyw` — GUI version: Apple-style interface (dark or
+  light), mode menu (Engineering / Body / Money / Date / Sport / Kitchen /
+  Maths / Workshop / Dev), sidebar, grouped panels, instant live results,
   adjustable precision, swap button, copy result, and the conversion factor or
   formula shown under the result
+- `tests/` — pytest regression tests for the calculator maths:
+  `py -m pytest tests/ -q`
 
 ## Running it
 
-Console: `python converter.py`
+Console: `python converter.py` (interactive) or with arguments for a
+one-shot conversion.
 GUI: double-click `converter_gui.pyw` — the `.pyw` extension runs it with
 pythonw, so no console window opens alongside it. From a terminal:
 `pyw converter_gui.pyw`

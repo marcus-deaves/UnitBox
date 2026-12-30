@@ -1077,14 +1077,61 @@ def _oven_temp(v, fmt):
 
 
 def _recipe_scaler(v, fmt):
-    amount = v["Ingredient amount"]
-    serves, target = v["Recipe serves"], v["You want servings"]
-    if amount is None or not serves or not target or serves <= 0 or target <= 0:
+    import re as _re
+    from fractions import Fraction
+    raw = v["Ingredients"]
+    factor_raw = v["Multiply by"]
+    if not raw or not factor_raw or factor_raw <= 0:
         return None
-    factor = target / serves
-    rows = [f"{factor:.2f}×", f"{amount * factor:g}", f"{amount / serves:g}",
-            f"{amount * factor * 2:g}"]
-    return f"{amount * factor:g}", "", rows, "Scale every ingredient by the same factor"
+    factor = Fraction(factor_raw).limit_denominator(1000)
+    qty_re = _re.compile(
+        r"^\s*(\d+\s+\d+/\d+|\d+/\d+|\d+(?:\.\d+)?)\s*(.*)$")
+
+    def parse_qty(text):
+        if " " in text and "/" in text:
+            whole, frac = text.split(None, 1)
+            return Fraction(whole) + Fraction(frac)
+        return Fraction(text)
+
+    def fmt_qty(qty):
+        if qty.denominator > 16:
+            return f"{float(qty):.2f}".rstrip("0").rstrip(".")
+        if qty.denominator == 1:
+            return str(qty.numerator)
+        whole, rem = divmod(qty.numerator, qty.denominator)
+        if whole and rem:
+            return f"{whole} {rem}/{qty.denominator}"
+        return f"{qty.numerator}/{qty.denominator}"
+
+    names, rows = [], []
+    lines = [line for line in raw.splitlines() if line.strip()]
+    for line in lines[:12]:
+        match = qty_re.match(line)
+        if not match:
+            names.append("Note")
+            rows.append(line.strip())
+            continue
+        try:
+            qty = parse_qty(match.group(1)) * factor
+        except (ValueError, ZeroDivisionError):
+            names.append("Note")
+            rows.append(line.strip())
+            continue
+        rest = match.group(2).strip()
+        parts = rest.split(None, 1)
+        if len(parts) == 2 and len(parts[0]) <= 4 and parts[0].isalpha():
+            unit, name = parts
+            rows.append(f"{fmt_qty(qty)} {unit}")
+            names.append(name)
+        else:
+            rows.append(fmt_qty(qty))
+            names.append(rest or "Ingredient")
+    if not rows:
+        return None
+    note = f"Every quantity × {float(factor):g} — units and wording kept as written"
+    if len(lines) > 12:
+        note += " · first 12 lines only"
+    return f"×{float(factor):g}", "scale", rows, note, names
 
 
 def _rice_pasta(v, fmt):
@@ -1122,13 +1169,14 @@ KITCHEN_CALCULATORS = {
                  "three dialects recipes are written in.",
     },
     "Recipe Scaler": {
-        "fields": [num("Ingredient amount"), num("Recipe serves"),
-                   num("You want servings")],
-        "rows": ["Factor", "Scaled amount", "Per serving", "Double batch"],
+        "fields": [{"label": "Ingredients", "type": "area", "default": "",
+                    "optional": False},
+                   num("Multiply by", "2")],
+        "rows": [],
         "compute": _recipe_scaler,
-        "about": "Scales one ingredient (or a whole recipe, run per "
-                 "ingredient) from the servings written to the servings "
-                 "you're actually cooking.",
+        "about": "Paste the whole ingredient list — one per line, amount "
+                 "first (200 g flour, 1/2 tsp salt) — pick a factor, and "
+                 "every quantity scales together. Fractions stay fractions.",
     },
     "Rice & Pasta": {
         "fields": [choice("Food", ["Rice", "Pasta"]), num("Dry weight (g)")],
@@ -2124,7 +2172,7 @@ FORMULAS = {
     "Fantasy Points": "{Scoring} scoring",
     "Grams to Cups": "{Ingredient} — grams per US cup from its density",
     "Oven Temperature": "°F = °C × 9/5 + 32 · Gas Mark ≈ (°F − 250) ÷ 25",
-    "Recipe Scaler": "{Ingredient amount} × {You want servings} ÷ {Recipe serves}",
+    "Recipe Scaler": "Every quantity × {Multiply by}",
     "Rice & Pasta": "{Food}: rice cooks to ×2.9, pasta to ×2.3 of dry weight",
     "Statistics": "Mean, median and spread of the numbers given",
     "Quadratic Solver": "x = (−{b} ± √({b}² − 4·{a}·{c})) ÷ 2·{a}",
@@ -2643,3 +2691,223 @@ FORMULAS.update({
     "Break-Even": "Units = {Fixed costs (£)} ÷ ({Price per unit (£)} − {Variable cost per unit (£)})",
     "Credit Card Payoff": "Balance {Balance (£)} at {APR (%)}% APR, paying {Monthly payment (£)} a month",
 })
+
+
+# ------------------------------------------------------- everything build
+# Resistor finder with a drawn resistor, HR zone chart, and the Dev mode.
+
+RESISTOR_HEX = {"Black": "#26262a", "Brown": "#8b4513", "Red": "#e03131",
+                "Orange": "#f76707", "Yellow": "#ffd43b", "Green": "#2f9e44",
+                "Blue": "#1971c2", "Violet": "#7048e8", "Grey": "#868e96",
+                "White": "#f1f3f5", "Gold": "#d4a017", "Silver": "#c0c0c0"}
+_DIGIT_COLOURS = {digit: name for name, digit in RESISTOR_DIGITS.items()}
+_MULT_COLOURS = {2: "Red", 1: "Brown", 0: "Black", -1: "Gold",
+                 -2: "Silver", 3: "Orange", 4: "Yellow", 5: "Green",
+                 6: "Blue", 7: "Violet", 8: "Grey", 9: "White"}
+
+
+def _resistor_bands(ohms):
+    """(band colour names, rounded value) for a resistance, or None."""
+    import math
+    if not ohms or ohms <= 0:
+        return None
+    exponent = math.floor(math.log10(ohms)) - 1
+    digits = int(round(ohms / 10 ** exponent))
+    if digits >= 100:
+        digits //= 10
+        exponent += 1
+    if exponent not in _MULT_COLOURS or digits < 10:
+        return None
+    d1, d2 = divmod(digits, 10)
+    return [_DIGIT_COLOURS[d1], _DIGIT_COLOURS[d2],
+            _MULT_COLOURS[exponent]], digits * 10 ** exponent
+
+
+def _resistor_finder(v, fmt):
+    ohms = v["Resistance (Ω)"]
+    found = _resistor_bands(ohms)
+    if found is None:
+        return None
+    bands, actual = found
+    tolerance = "Gold" if "gold" in v["Tolerance"] else "Brown"
+    shown = _resistor({"Band 1": bands[0], "Band 2": bands[1],
+                       "Multiplier band": bands[2],
+                       "Tolerance band": tolerance}, fmt)
+    rows = [bands[0], bands[1], bands[2], tolerance, shown[0]]
+    return shown[0], "", rows, \
+        "Nearest 4-band marking — the value shown is what the bands read"
+
+
+def _resistor_chart(v):
+    bands = [v["Band 1"], v["Band 2"], v["Multiplier band"],
+             v["Tolerance band"]]
+    return {"type": "resistor",
+            "bands": [RESISTOR_HEX[name] for name in bands],
+            "labels": bands}
+
+
+def _resistor_finder_chart(v):
+    found = _resistor_bands(v["Resistance (Ω)"])
+    if found is None:
+        return None
+    bands, _actual = found
+    tolerance = "Gold" if "gold" in v["Tolerance"] else "Brown"
+    names = bands + [tolerance]
+    return {"type": "resistor",
+            "bands": [RESISTOR_HEX[name] for name in names],
+            "labels": names}
+
+
+def _hr_zones_chart(v):
+    age, resting = v["Age"], v["Resting heart rate"]
+    if not age or resting is None or age <= 0:
+        return None
+    max_hr = 220 - age
+    hrr = max_hr - resting
+    if hrr <= 0:
+        return None
+    colours = ["#64d2ff", "#2eb5a6", "#ffcc00", "#ff9f0a", "#ff453a"]
+    items = [(f"Zone {i + 1}", resting + hrr * hi, colours[i])
+             for i, hi in enumerate((0.6, 0.7, 0.8, 0.9, 1.0))]
+    return {"type": "bars", "unit": " bpm", "items": items}
+
+
+WORKSHOP_CALCULATORS["Resistor Finder"] = {
+    "fields": [num("Resistance (Ω)"),
+               choice("Tolerance", ["±5% (gold)", "±1% (brown)"],
+                      "±5% (gold)")],
+    "rows": ["Band 1", "Band 2", "Multiplier band", "Tolerance band",
+             "Bands read"],
+    "compute": _resistor_finder,
+    "chart": _resistor_finder_chart,
+    "about": "The reverse of the Resistor Code reader: give it a "
+             "resistance and it tells you which colour bands to look for "
+             "in the parts drawer.",
+}
+WORKSHOP_CALCULATORS["Resistor Code"]["chart"] = _resistor_chart
+SPORT_CALCULATORS["Heart Rate Zones"]["chart"] = _hr_zones_chart
+
+
+# ---------------------------------------------------------------- Dev mode
+
+def _colour_convert(v, fmt):
+    import colorsys
+    import re as _re
+    raw = (v["Colour"] or "").strip()
+    rgb_match = _re.fullmatch(
+        r"rgb\(\s*(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*(\d{1,3})\s*\)", raw, _re.I)
+    if rgb_match:
+        r, g, b = (int(rgb_match.group(i)) for i in (1, 2, 3))
+    else:
+        hexpart = raw.lstrip("#")
+        if len(hexpart) == 3:
+            hexpart = "".join(ch * 2 for ch in hexpart)
+        if not _re.fullmatch(r"[0-9a-fA-F]{6}", hexpart or ""):
+            return None
+        r, g, b = (int(hexpart[i:i + 2], 16) for i in (0, 2, 4))
+    if max(r, g, b) > 255:
+        return None
+    h, l, s = colorsys.rgb_to_hls(r / 255, g / 255, b / 255)
+    luminance = (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255
+    rows = [f"#{r:02X}{g:02X}{b:02X}", f"rgb({r}, {g}, {b})",
+            f"hsl({h * 360:.0f}, {s * 100:.0f}%, {l * 100:.0f}%)",
+            f"{luminance:.2f}"]
+    return f"#{r:02X}{g:02X}{b:02X}", "", rows, \
+        "Hex, RGB and HSL — luminance is the perceived brightness (0–1)"
+
+
+def _unix_time(v, fmt):
+    import datetime as _d
+    raw = (v["Value"] or "").strip()
+    if not raw:
+        return None
+    if v["Direction"] == "Timestamp → date & time":
+        try:
+            stamp = float(raw)
+            moment = _d.datetime.fromtimestamp(stamp, _d.timezone.utc)
+        except (ValueError, OverflowError, OSError):
+            return None
+        now = _d.datetime.now(_d.timezone.utc)
+        delta = moment - now
+        days = delta.days + delta.seconds / 86400
+        relative = f"{abs(days):,.0f} days " + \
+            ("from now" if days >= 0 else "ago")
+        rows = [moment.strftime("%Y-%m-%d %H:%M:%S UTC"),
+                moment.isoformat().replace("+00:00", "Z"),
+                moment.strftime("%A"), relative]
+        return moment.strftime("%Y-%m-%d %H:%M"), "UTC", rows, \
+            "Unix timestamps count seconds since 1 Jan 1970, UTC"
+    try:
+        moment = _d.datetime.fromisoformat(raw.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=_d.timezone.utc)
+    stamp = int(moment.timestamp())
+    rows = [str(stamp), f"{stamp * 1000:,}", moment.strftime("%A"),
+            moment.strftime("%Y-%m-%d %H:%M:%S %Z")]
+    return str(stamp), "seconds", rows, \
+        "Dates without a time zone are read as UTC"
+
+
+def _bitwise(v, fmt):
+    a, b = v["A"], v["B"]
+    if a is None or b is None:
+        return None
+    a, b = int(a), int(b)
+    rows = [str(a & b), str(a | b), str(a ^ b), str(~a & 0xFFFF),
+            str(a << 1), str(a >> 1), format(a & 0xFFFFFFFF, "032b"),
+            format(b & 0xFFFFFFFF, "032b")]
+    return str(a & b), "A AND B", rows, \
+        "NOT is masked to 16 bits; binary rows show 32 bits"
+
+
+def _char_info(v, fmt):
+    raw = v["Text"] or ""
+    if not raw:
+        return None
+    char = raw[0]
+    code = ord(char)
+    rows = [f"U+{code:04X}", str(code),
+            " ".join(f"{byte:02X}" for byte in char.encode("utf-8")),
+            format(code, "b"), f"&#{code};"]
+    note = "First character of the text" if len(raw) > 1 else \
+        "Unicode codepoint, UTF-8 bytes and HTML entity"
+    return char, "", rows, note
+
+
+DEV_CALCULATORS = {
+    "Colour Converter": {
+        "fields": [text("Colour")],
+        "rows": ["Hex", "RGB", "HSL", "Luminance"],
+        "compute": _colour_convert,
+        "about": "Convert a colour between hex (#RRGGBB or #RGB), "
+                 "rgb(r, g, b) and HSL — the formats web and design "
+                 "tools keep switching between.",
+    },
+    "Unix Timestamp": {
+        "fields": [choice("Direction", ["Timestamp → date & time",
+                                        "Date & time → timestamp"]),
+                   text("Value")],
+        "rows": ["Result", "Detail", "Day", "Relative / zone"],
+        "compute": _unix_time,
+        "about": "Epoch seconds to a human date and back. The bane of "
+                 "every log file and API response, in both directions.",
+    },
+    "Bitwise": {
+        "fields": [num("A"), num("B")],
+        "rows": ["A AND B", "A OR B", "A XOR B", "NOT A (16-bit)",
+                 "A << 1", "A >> 1", "A in binary", "B in binary"],
+        "compute": _bitwise,
+        "about": "Bit operations on two whole numbers — flags, masks "
+                 "and register fiddling, without opening a REPL.",
+    },
+    "Character Info": {
+        "fields": [text("Text")],
+        "rows": ["Codepoint", "Decimal", "UTF-8 bytes", "Binary",
+                 "HTML entity"],
+        "compute": _char_info,
+        "about": "What a character actually is underneath: its Unicode "
+                 "codepoint, UTF-8 bytes and HTML entity.",
+    },
+}

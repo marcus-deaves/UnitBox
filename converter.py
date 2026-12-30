@@ -105,5 +105,59 @@ def main():
             print("Invalid choice.")
 
 
+def one_shot(argv):
+    """One-shot conversion: converter.py 75 kilograms pounds
+
+    Unit names match case-insensitively and may be abbreviated to any
+    unique prefix. Temperature works the same way (celsius, fahrenheit,
+    kelvin). Returns a process exit code.
+    """
+    if len(argv) != 3:
+        print("Usage: converter.py <value> <from-unit> <to-unit>")
+        print("   or: converter.py            (interactive menus)")
+        return 2
+    try:
+        value = float(argv[0])
+    except ValueError:
+        print(f"Not a number: {argv[0]}")
+        return 2
+
+    def resolve(name, options):
+        name = name.lower()
+        if name in options:
+            return name
+        matches = [option for option in options
+                   if option.lower().startswith(name)]
+        return matches[0] if len(matches) == 1 else None
+
+    abbreviations = {"kg": "kilograms", "g": "grams", "lb": "pounds",
+                     "lbs": "pounds", "oz": "ounces", "st": "stone",
+                     "m": "metres", "cm": "centimetres", "mm": "millimetres",
+                     "km": "kilometres", "mph": "miles/hour",
+                     "l": "litres", "ml": "millilitres"}
+    source_name = abbreviations.get(argv[1].lower(), argv[1].lower())
+    target_name = abbreviations.get(argv[2].lower(), argv[2].lower())
+    if source_name in TEMPERATURE_UNITS or target_name in TEMPERATURE_UNITS:
+        source = resolve(source_name, TEMPERATURE_UNITS)
+        target = resolve(target_name, TEMPERATURE_UNITS)
+        if source and target:
+            result = convert_temperature(value, source, target)
+            print(f"{value:g} {source} = {result:g} {target}")
+            return 0
+    for category, units in UNITS.items():
+        source = resolve(source_name, list(units))
+        target = resolve(target_name, list(units))
+        if source and target:
+            result = convert(value, category, source, target)
+            print(f"{value:g} {source} = {result:g} {target}  ({category})")
+            return 0
+    print(f"Could not match '{argv[1]}' and '{argv[2]}' to units in one "
+          "category. Run with no arguments to browse the categories.")
+    return 2
+
+
 if __name__ == "__main__":
+    import sys
+    if len(sys.argv) > 1:
+        raise SystemExit(one_shot(sys.argv[1:]))
     main()

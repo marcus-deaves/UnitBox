@@ -51,6 +51,7 @@ except Exception:
 from calculators import (
     BODY_CALCULATORS,
     DATE_CALCULATORS,
+    DEV_CALCULATORS,
     FORMULAS,
     KITCHEN_CALCULATORS,
     MATHS_CALCULATORS,
@@ -86,10 +87,36 @@ TEXT = "#ffffff"
 SECONDARY = "#aeaeb2"
 FAINT = "#7a7a7e"
 
+PALETTES = {
+    "dark": {"BG": "#1c1c1e", "SIDEBAR": "#141415", "PANEL": "#2c2c2e",
+             "CONTROL": "#3a3a3c", "TEXT": "#ffffff",
+             "SECONDARY": "#aeaeb2", "FAINT": "#7a7a7e"},
+    "light": {"BG": "#f2f2f7", "SIDEBAR": "#e9e9ee", "PANEL": "#ffffff",
+              "CONTROL": "#e2e2e8", "TEXT": "#1c1c1e",
+              "SECONDARY": "#48484a", "FAINT": "#8a8a8e"},
+}
+
+# Engineering defaults when the user prefers imperial first:
+# category -> (from unit, to unit)
+IMPERIAL_FIRST = {
+    "Length": ("feet", "metres"),
+    "Mass": ("pounds", "kilograms"),
+    "Pressure": ("psi", "kilopascals"),
+    "Power": ("horsepower (hp)", "kilowatts"),
+    "Torque": ("pound-feet", "newton metres"),
+    "Speed": ("miles/hour", "kilometres/hour"),
+    "Volume": ("UK gallons", "litres"),
+    "Force": ("pound-force", "newtons"),
+    "Area": ("square feet", "square metres"),
+    "Density": ("pounds per cubic foot", "kilograms per cubic metre"),
+    "Flow Rate": ("US gallons per minute", "litres per second"),
+    "Frequency": ("revolutions per minute", "hertz"),
+}
+
 CATEGORIES = list(UNITS) + ["Temperature", PAIR_CATEGORY]
 
 MODES = ["Engineering", "Body", "Money", "Date", "Sport", "Kitchen", "Maths",
-         "Workshop"]
+         "Workshop", "Dev"]
 MODE_BOOKS = {
     "Body": BODY_CALCULATORS,
     "Money": MONEY_CALCULATORS,
@@ -98,6 +125,7 @@ MODE_BOOKS = {
     "Kitchen": KITCHEN_CALCULATORS,
     "Maths": MATHS_CALCULATORS,
     "Workshop": WORKSHOP_CALCULATORS,
+    "Dev": DEV_CALCULATORS,
 }
 CURRENCY_ITEM = "Currency Converter"
 MODE_ITEMS = {"Engineering": CATEGORIES}
@@ -112,6 +140,7 @@ MODE_FOOTERS = {
     "Kitchen": f"{len(KITCHEN_CALCULATORS)} kitchen calculators",
     "Maths": f"{len(MATHS_CALCULATORS)} maths calculators",
     "Workshop": f"{len(WORKSHOP_CALCULATORS)} bench calculators",
+    "Dev": f"{len(DEV_CALCULATORS)} developer tools",
 }
 
 # Each mode gets its own accent colour (Apple system colours)
@@ -124,6 +153,7 @@ THEMES = {
     "Kitchen": ("#ff375f", "#d92050"),       # system pink
     "Maths": ("#30b0c7", "#1f8a9e"),         # teal
     "Workshop": ("#5e5ce6", "#46449e"),      # system indigo
+    "Dev": ("#64d2ff", "#3aa7d6"),           # system sky blue
 }
 
 STATE_PATH = Path(__file__).with_name("converter_state.json")
@@ -174,6 +204,9 @@ class ConverterApp(ctk.CTk):
         self.selection = "Pressure"
         # persisted state: pins, history, last inputs, currency rates
         self._state = self._load_state()
+        if self._state.get("theme") == "light":
+            globals().update(PALETTES["light"])
+            self.configure(fg_color=BG)
         self.pins = self._state.get("pins", [])
         self.history = self._state.get("history", [])
         self.saved_inputs = self._state.get("inputs", {})
@@ -195,6 +228,12 @@ class ConverterApp(ctk.CTk):
             self.selection = saved_item
             if saved_mode == "Engineering":
                 self.category = saved_item
+        startup = self._state.get("startup_mode")
+        if startup in MODES:
+            self.mode = startup
+            self.selection = MODE_ITEMS[startup][0]
+            if startup == "Engineering":
+                self.category = self.selection
         self.accent, self.accent_press = THEMES[self.mode]
         self.places = 4
         self.entries = []
@@ -224,7 +263,14 @@ class ConverterApp(ctk.CTk):
 
         self.build_sidebar()
         self.build_main()
+        zoom = self._state.get("zoom")
+        if zoom:
+            try:
+                ctk.set_widget_scaling(float(zoom))
+            except Exception:
+                pass
         self.bind("<Configure>", self._on_resize)
+        self.bind_all("<Control-MouseWheel>", self._on_ctrl_wheel)
         self.bind_all("<Control-k>", lambda _e: self._open_quick())
         self.bind_all("<Control-K>", lambda _e: self._open_quick())
         self.bind_all("<Control-h>", lambda _e: self._open_history())
@@ -328,7 +374,10 @@ class ConverterApp(ctk.CTk):
                         "from": self.from_var.get(), "to": self.to_var.get()}
             snap = {}
             for field, widget in self.calc_widgets:
-                snap[field["label"]] = widget.get()
+                if field["type"] == "area":
+                    snap[field["label"]] = widget.get("1.0", "end-1c")
+                else:
+                    snap[field["label"]] = widget.get()
             return snap
         except Exception:
             return None
@@ -370,6 +419,9 @@ class ConverterApp(ctk.CTk):
                     continue
                 if field["type"] == "choice":
                     widget.set(raw)
+                elif field["type"] == "area":
+                    widget.delete("1.0", "end")
+                    widget.insert("1.0", raw)
                 else:
                     widget.delete(0, "end")
                     widget.insert(0, raw)
@@ -429,6 +481,24 @@ class ConverterApp(ctk.CTk):
 
         footer = ctk.CTkFrame(bar, fg_color="transparent")
         footer.pack(side="bottom", fill="x", padx=16, pady=12)
+        settings = ctk.CTkFrame(footer, fg_color="transparent")
+        settings.pack(fill="x", pady=(0, 10))
+
+        def setting_button(text, command):
+            button = ctk.CTkButton(
+                settings, text=text, font=self.font_note, anchor="w",
+                height=28, corner_radius=8, fg_color=CONTROL,
+                hover_color="#48484a", text_color=SECONDARY,
+                command=command)
+            button.pack(fill="x", pady=1)
+            return button
+
+        self.profile_button = setting_button("My Profile…",
+                                             self._open_profile)
+        self.theme_button = setting_button("", self._toggle_theme)
+        self.units_button = setting_button("", self._cycle_units)
+        self.start_button = setting_button("", self._cycle_startup)
+        self._refresh_setting_buttons()
         self.footer_line1 = ctk.CTkLabel(footer, text="", font=self.font_note,
                                          text_color=FAINT, anchor="w")
         self.footer_line1.pack(fill="x")
@@ -624,6 +694,11 @@ class ConverterApp(ctk.CTk):
             corner_radius=9, fg_color=CONTROL, hover_color="#48484a",
             text_color=TEXT, font=self.font_label,
             command=self.reset_current).pack(side="right", padx=(0, 8))
+        ctk.CTkButton(
+            self.controls, text="Chain →", width=84, height=34,
+            corner_radius=9, fg_color=CONTROL, hover_color="#48484a",
+            text_color=TEXT, font=self.font_label,
+            command=self._open_chain).pack(side="right", padx=(0, 8))
         self.pin_button = ctk.CTkButton(
             self.controls, text="☆ Pin", width=84, height=34,
             corner_radius=9, fg_color=CONTROL, hover_color="#48484a",
@@ -642,25 +717,28 @@ class ConverterApp(ctk.CTk):
 
     # --- shared panel widgets ---------------------------------------------------
 
-    def _entry(self, parent, row, label_text, default=""):
+    def _entry(self, parent, row, label_text, default="", colbase=0):
         ctk.CTkLabel(parent, text=label_text, font=self.font_label,
                      text_color=SECONDARY, anchor="w", width=212).grid(
-                         row=row, column=0, sticky="w", padx=(16, 8), pady=5)
+                         row=row, column=colbase, sticky="w",
+                         padx=(16, 8), pady=5)
         entry = ctk.CTkEntry(parent, font=self.font_entry, height=38,
                              corner_radius=9, fg_color=CONTROL, border_width=0,
                              text_color=TEXT)
-        entry.grid(row=row, column=1, sticky="ew", padx=(0, 16), pady=5)
-        parent.grid_columnconfigure(1, weight=1)
+        entry.grid(row=row, column=colbase + 1, sticky="ew",
+                   padx=(0, 16), pady=5)
+        parent.grid_columnconfigure(colbase + 1, weight=1)
         if default:
             entry.insert(0, default)
         entry.bind("<KeyRelease>", lambda _e: self.update_result())
         return entry
 
     def _picker_row(self, parent, row, label_text, options, default_index=0,
-                    variable=None, command=None):
+                    variable=None, command=None, colbase=0):
         ctk.CTkLabel(parent, text=label_text, font=self.font_label,
                      text_color=SECONDARY, anchor="w", width=212).grid(
-                         row=row, column=0, sticky="w", padx=(16, 8), pady=5)
+                         row=row, column=colbase, sticky="w",
+                         padx=(16, 8), pady=5)
         if variable is None:
             variable = tk.StringVar(value=options[default_index])
         menu = ctk.CTkOptionMenu(
@@ -670,8 +748,9 @@ class ConverterApp(ctk.CTk):
             button_hover_color="#48484a", text_color=TEXT,
             dropdown_fg_color=PANEL, dropdown_text_color=TEXT,
             dropdown_hover_color=CONTROL, font=self.font_label)
-        menu.grid(row=row, column=1, sticky="ew", padx=(0, 16), pady=5)
-        parent.grid_columnconfigure(1, weight=1)
+        menu.grid(row=row, column=colbase + 1, sticky="ew",
+                  padx=(0, 16), pady=5)
+        parent.grid_columnconfigure(colbase + 1, weight=1)
         return variable
 
     # --- mode / selection ---------------------------------------------------------
@@ -708,6 +787,7 @@ class ConverterApp(ctk.CTk):
         self.calc_widgets = []
         self._slider_pairs = []
         self.pair_widgets = []
+        self._dynamic_names = None
         if self.mode == "Engineering":
             self._build_eng_controls()
             self.about_label.configure(text=ENG_ABOUT[self.category])
@@ -723,6 +803,7 @@ class ConverterApp(ctk.CTk):
         self._rebuild_table_rows()
         self._sync_table_visibility()
         self._restore_inputs()
+        self._apply_profile()
         self._refresh_pin_button()
 
     def _rebuild_table_rows(self):
@@ -736,7 +817,8 @@ class ConverterApp(ctk.CTk):
             names = self._currency_names or \
                 ["Rate", "Inverse rate", "You have", "Converted"]
         else:
-            names = MODE_BOOKS[self.mode][self.selection]["rows"]
+            names = self._dynamic_names or \
+                MODE_BOOKS[self.mode][self.selection]["rows"]
         self._last_table_names = names
         self.table_title.configure(
             text="ALL UNITS" if self.mode == "Engineering" else "BREAKDOWN")
@@ -791,11 +873,19 @@ class ConverterApp(ctk.CTk):
             options = list(TEMPERATURE_UNITS)
         else:
             options = list(UNITS[category])
+        from_index, to_index = 0, 1 if len(options) > 1 else 0
+        # imperial-first preference, until the user picks their own units
+        if self._state.get("units_pref") == "Imperial" and \
+                category in IMPERIAL_FIRST and \
+                f"Engineering:{category}" not in self.saved_inputs:
+            first, second = IMPERIAL_FIRST[category]
+            if first in options and second in options:
+                from_index = options.index(first)
+                to_index = options.index(second)
         self.from_var = self._picker_row(self.panel, 1, "From", options,
-                                         default_index=0)
-        default_to = 1 if len(options) > 1 else 0
+                                         default_index=from_index)
         self.to_var = self._picker_row(self.panel, 2, "To", options,
-                                       default_index=default_to)
+                                       default_index=to_index)
         swap = ctk.CTkButton(self.panel, text="Swap ⇅", width=96, height=32,
                              corner_radius=8, fg_color=CONTROL,
                              hover_color="#48484a", text_color=TEXT,
@@ -804,19 +894,49 @@ class ConverterApp(ctk.CTk):
 
     def _build_calc_panel(self):
         spec = MODE_BOOKS[self.mode][self.selection]
-        for i, field in enumerate(spec["fields"]):
+        fields = spec["fields"]
+        # wide windows lay short forms out in two columns
+        two_col = getattr(self, "_wide", False) and len(fields) >= 4 and \
+            all(field["type"] != "area" for field in fields)
+        row = 0
+        for i, field in enumerate(fields):
+            if two_col:
+                place_row, colbase = divmod(i, 2)
+                place_row, colbase = place_row, colbase * 2
+            else:
+                place_row, colbase = row, 0
+                row += 1
             if field["type"] == "choice":
                 variable = self._picker_row(
-                    self.panel, i, field["label"], field["options"],
-                    default_index=field["options"].index(field["default"]))
+                    self.panel, place_row, field["label"], field["options"],
+                    default_index=field["options"].index(field["default"]),
+                    colbase=colbase)
                 self.calc_widgets.append((field, variable))
             elif field["type"] == "date":
                 default = field["default"]
                 if default == "today":
                     default = date.today().isoformat()
-                entry = self._entry(self.panel, i, field["label"], default)
+                entry = self._entry(self.panel, place_row, field["label"],
+                                    default, colbase=colbase)
                 self.calc_widgets.append((field, entry))
                 self.entries.append(entry)
+            elif field["type"] == "area":
+                ctk.CTkLabel(self.panel, text=field["label"],
+                             font=self.font_label, text_color=SECONDARY,
+                             anchor="w", width=212).grid(
+                                 row=place_row, column=0, sticky="nw",
+                                 padx=(16, 8), pady=5)
+                box = ctk.CTkTextbox(
+                    self.panel, font=self.font_entry, height=118,
+                    corner_radius=9, fg_color=CONTROL, border_width=0,
+                    text_color=TEXT, wrap="word")
+                box.grid(row=place_row, column=1, sticky="ew",
+                         padx=(0, 16), pady=5)
+                self.panel.grid_columnconfigure(1, weight=1)
+                if field["default"]:
+                    box.insert("1.0", field["default"])
+                box.bind("<KeyRelease>", lambda _e: self.update_result())
+                self.calc_widgets.append((field, box))
             else:
                 label = field["label"] + (" (optional)" if field["optional"] else "")
                 if field["type"] == "text" and field["label"] in (
@@ -824,22 +944,27 @@ class ConverterApp(ctk.CTk):
                     label += " — comma-separated"
                 slider = SLIDERS.get((self.selection, field["label"]))
                 if slider is None:
-                    entry = self._entry(self.panel, i, label, field["default"])
+                    entry = self._entry(self.panel, place_row, label,
+                                        field["default"], colbase=colbase)
                 else:
-                    entry = self._entry_with_slider(i, label, field, slider)
+                    entry = self._entry_with_slider(place_row, label, field,
+                                                    slider, colbase=colbase)
                 self.calc_widgets.append((field, entry))
                 self.entries.append(entry)
         if self.entries:
             self.entries[0].focus_set()
 
-    def _entry_with_slider(self, row, label_text, field, slider_range):
+    def _entry_with_slider(self, row, label_text, field, slider_range,
+                           colbase=0):
         """An entry with a what-if slider underneath it in the same cell."""
         ctk.CTkLabel(self.panel, text=label_text, font=self.font_label,
                      text_color=SECONDARY, anchor="w", width=212).grid(
-                         row=row, column=0, sticky="w", padx=(16, 8), pady=5)
+                         row=row, column=colbase, sticky="w",
+                         padx=(16, 8), pady=5)
         cell = ctk.CTkFrame(self.panel, fg_color="transparent")
-        cell.grid(row=row, column=1, sticky="ew", padx=(0, 16), pady=5)
-        self.panel.grid_columnconfigure(1, weight=1)
+        cell.grid(row=row, column=colbase + 1, sticky="ew",
+                  padx=(0, 16), pady=5)
+        self.panel.grid_columnconfigure(colbase + 1, weight=1)
         entry = ctk.CTkEntry(cell, font=self.font_entry, height=38,
                              corner_radius=9, fg_color=CONTROL, border_width=0,
                              text_color=TEXT)
@@ -936,6 +1061,198 @@ class ConverterApp(ctk.CTk):
         self.build_panel()
         self.update_result()
 
+    # --- settings: theme, units, startup, profile, zoom ---------------------
+
+    def _refresh_setting_buttons(self):
+        theme = self._state.get("theme", "dark")
+        units = self._state.get("units_pref", "Metric")
+        startup = self._state.get("startup_mode") or "Last used"
+        profile = self._state.get("profile") or {}
+        self.theme_button.configure(
+            text=f"Theme: {'Light' if theme == 'light' else 'Dark'}")
+        self.units_button.configure(text=f"Units: {units} first")
+        self.start_button.configure(text=f"Start in: {startup}")
+        self.profile_button.configure(
+            text="My Profile ✓" if profile else "My Profile…")
+
+    def _set_palette(self, theme):
+        globals().update(PALETTES[theme])
+        self.configure(fg_color=BG)
+
+    def _toggle_theme(self):
+        theme = "light" if self._state.get("theme", "dark") == "dark" \
+            else "dark"
+        self._state["theme"] = theme
+        self._save_state()
+        self._persist_now()
+        self._set_palette(theme)
+        for child in self.winfo_children():
+            child.destroy()
+        self._table_visible = False
+        self._current_chart = None
+        self._mpl_fig = None
+        self._mpl_line_data = None
+        self.build_sidebar()
+        self.build_main()
+        self.build_panel()
+        self.update_result()
+
+    def _cycle_units(self):
+        current = self._state.get("units_pref", "Metric")
+        self._state["units_pref"] = \
+            "Imperial" if current == "Metric" else "Metric"
+        self._save_state()
+        self._refresh_setting_buttons()
+        if self.mode == "Engineering":
+            self.build_panel()
+            self.update_result()
+
+    def _cycle_startup(self):
+        options = ["Last used"] + MODES
+        current = self._state.get("startup_mode") or "Last used"
+        nxt = options[(options.index(current) + 1) % len(options)]
+        if nxt == "Last used":
+            self._state.pop("startup_mode", None)
+        else:
+            self._state["startup_mode"] = nxt
+        self._save_state()
+        self._refresh_setting_buttons()
+
+    def _on_ctrl_wheel(self, event):
+        zoom = float(self._state.get("zoom", 1.0))
+        zoom = round(zoom + (0.1 if event.delta > 0 else -0.1), 2)
+        zoom = max(0.8, min(1.5, zoom))
+        self._state["zoom"] = zoom
+        self._save_state()
+        try:
+            ctk.set_widget_scaling(zoom)
+        except Exception:
+            pass
+
+    def _open_profile(self):
+        profile = dict(self._state.get("profile") or {})
+        win = ctk.CTkToplevel(self, fg_color=BG)
+        win.title("My Profile")
+        win.geometry("360x330")
+        win.transient(self)
+        ctk.CTkLabel(win, text="Prefills the Body calculators — weight, "
+                               "height, age and sex, so you're not typing "
+                               "them into every tool.",
+                     font=self.font_note, text_color=SECONDARY,
+                     wraplength=320, justify="left").pack(
+                         fill="x", padx=16, pady=(14, 8))
+        sex_var = tk.StringVar(value=profile.get("Sex", "Male"))
+        ctk.CTkOptionMenu(
+            win, values=["Male", "Female"], variable=sex_var, height=36,
+            corner_radius=9, fg_color=CONTROL, button_color=CONTROL,
+            button_hover_color="#48484a", text_color=TEXT,
+            dropdown_fg_color=PANEL, dropdown_text_color=TEXT,
+            dropdown_hover_color=CONTROL, font=self.font_label).pack(
+                fill="x", padx=16, pady=4)
+        entries = {}
+        for label in ("Weight (kg)", "Height (cm)", "Age"):
+            entry = ctk.CTkEntry(win, font=self.font_entry, height=36,
+                                 corner_radius=9, fg_color=CONTROL,
+                                 border_width=0, text_color=TEXT,
+                                 placeholder_text=label)
+            entry.pack(fill="x", padx=16, pady=4)
+            if profile.get(label):
+                entry.insert(0, str(profile[label]))
+            entries[label] = entry
+
+        def save():
+            saved = {"Sex": sex_var.get()}
+            for label, entry in entries.items():
+                raw = entry.get().strip()
+                if raw:
+                    try:
+                        saved[label] = float(raw)
+                    except ValueError:
+                        pass
+            self._state["profile"] = saved
+            self._save_state()
+            self._refresh_setting_buttons()
+            win.destroy()
+            self._apply_profile()
+            self.update_result()
+
+        ctk.CTkButton(win, text="Save profile", height=36, corner_radius=9,
+                      fg_color=self.accent, hover_color=self.accent_press,
+                      text_color="white", font=self.font_label,
+                      command=save).pack(fill="x", padx=16, pady=(10, 14))
+
+    def _apply_profile(self):
+        profile = self._state.get("profile") or {}
+        if not profile or self.mode in ("Engineering",):
+            return
+        if self.mode == "Money" and self.selection == CURRENCY_ITEM:
+            return
+        for field, widget in self.calc_widgets:
+            label = field["label"]
+            if label not in profile:
+                continue
+            if field["type"] == "choice":
+                if widget.get() == field["default"]:
+                    widget.set(str(profile[label]))
+            elif field["type"] in ("number", "date"):
+                if widget.get() == "":
+                    value = profile[label]
+                    widget.insert(0, f"{value:g}" if isinstance(
+                        value, float) else str(value))
+
+    # --- chaining: send this result into another calculator -----------------
+
+    def _open_chain(self):
+        import re as _re
+        match = _re.search(r"-?[\d,]+(?:\.\d+)?",
+                           self.readout.cget("text").replace("£", ""))
+        if not match:
+            return
+        value = match.group(0).replace(",", "")
+        targets = []
+        for mode, book in MODE_BOOKS.items():
+            for item, spec in book.items():
+                if mode == self.mode and item == self.selection:
+                    continue
+                for field in spec["fields"]:
+                    if field["type"] == "number":
+                        targets.append((mode, item, field["label"]))
+        win = ctk.CTkToplevel(self, fg_color=BG)
+        win.title("Use result in…")
+        win.geometry("520x400")
+        win.transient(self)
+        ctk.CTkLabel(win, text=f"Send {value} into:",
+                     font=self.font_label, text_color=TEXT,
+                     anchor="w").pack(fill="x", padx=14, pady=(12, 6))
+        listing = tk.Listbox(win, bg=PANEL, fg=TEXT, bd=0,
+                             highlightthickness=0, font=("Segoe UI", 12),
+                             selectbackground=self.accent,
+                             selectforeground="white", activestyle="none")
+        listing.pack(fill="both", expand=True, padx=14, pady=(0, 14))
+        for mode, item, label in targets:
+            listing.insert("end", f"{item} · {label}   ({mode})")
+        if listing.size():
+            listing.selection_set(0)
+
+        def activate(_event=None):
+            selection = listing.curselection()
+            if not selection:
+                return
+            mode, item, label = targets[selection[0]]
+            win.destroy()
+            self._jump_to(mode, item)
+            for field, widget in self.calc_widgets:
+                if field["label"] == label and field["type"] == "number":
+                    widget.delete(0, "end")
+                    widget.insert(0, value)
+                    break
+            self.update_result()
+
+        listing.bind("<Double-Button-1>", activate)
+        listing.bind("<Return>", activate)
+        win.bind("<Escape>", lambda _e: win.destroy())
+        listing.focus_set()
+
     def _on_resize(self, event):
         if event.widget is not self:
             return
@@ -944,6 +1261,14 @@ class ConverterApp(ctk.CTk):
             self._readout_size = size
             self.font_readout.configure(size=size)
         self.about_label.configure(wraplength=max(300, event.width - 320))
+        wide = event.width >= 1400
+        if wide != getattr(self, "_wide", False):
+            self._wide = wide
+            # crossing the threshold re-flows calculator forms between
+            # one and two columns; inputs are preserved via the snapshot
+            self._persist_now()
+            self.build_panel()
+            self.update_result()
         try:
             # maximised, or simply big enough (a large manually-resized
             # window shouldn't need the Windows "zoomed" state)
@@ -1018,6 +1343,8 @@ class ConverterApp(ctk.CTk):
             self._mpl_bars(chart)
         elif chart["type"] == "line":
             self._mpl_line(chart)
+        elif chart["type"] == "resistor":
+            self._mpl_resistor(chart)
         self._render_chart_image()
 
     def _render_chart_image(self):
@@ -1108,6 +1435,31 @@ class ConverterApp(ctk.CTk):
         pad = (hi - lo) * 0.22
         ax.set_ylim(lo - pad if lo < 0 else 0, hi + pad)
         ax.tick_params(axis="x", colors=SECONDARY, labelsize=9.5)
+
+    def _mpl_resistor(self, chart):
+        """Draw the resistor body with its colour bands."""
+        import matplotlib.patches as patches
+        ax = self._mpl_fig.add_axes([0.02, 0.05, 0.96, 0.90])
+        ax.set_xlim(0, 10)
+        ax.set_ylim(0, 3)
+        ax.axis("off")
+        ax.plot([0, 1.6], [1.5, 1.5], color="#8e8e93", lw=3,
+                solid_capstyle="round")
+        ax.plot([8.4, 10], [1.5, 1.5], color="#8e8e93", lw=3,
+                solid_capstyle="round")
+        body = patches.FancyBboxPatch(
+            (1.6, 0.7), 6.8, 1.6,
+            boxstyle="round,pad=0,rounding_size=0.55",
+            facecolor="#c9a15f", edgecolor="#8a6d3b", lw=1.2)
+        ax.add_patch(body)
+        positions = [2.6, 4.0, 5.4, 7.3]
+        for x, colour, name in zip(positions, chart["bands"],
+                                   chart["labels"]):
+            ax.add_patch(patches.Rectangle(
+                (x, 0.72), 0.72, 1.56, facecolor=colour,
+                edgecolor="#00000033", lw=0.6))
+            ax.text(x + 0.36, 0.28, name, ha="center", va="center",
+                    color=TEXT, fontsize=9.5)
 
     def _mpl_line(self, chart):
         ax = self._mpl_fig.add_axes([0.075, 0.13, 0.90, 0.80])
@@ -1312,6 +1664,10 @@ class ConverterApp(ctk.CTk):
                 values[field["label"]] = widget.get().strip()
                 if not values[field["label"]] and not field["optional"]:
                     valid = False
+            elif field["type"] == "area":
+                values[field["label"]] = widget.get("1.0", "end-1c").strip()
+                if not values[field["label"]] and not field["optional"]:
+                    valid = False
             else:
                 raw = widget.get()
                 if raw == "":
@@ -1332,7 +1688,13 @@ class ConverterApp(ctk.CTk):
             self._set_table(None)
             self._set_chart(None)
             return
-        headline, unit, rows, note = result
+        if len(result) == 5:
+            headline, unit, rows, note, row_names = result
+            if row_names != self._dynamic_names:
+                self._dynamic_names = row_names
+                self._rebuild_table_rows()
+        else:
+            headline, unit, rows, note = result
         self.readout.configure(text=headline)
         self.readout_unit_label.configure(text=unit)
         formula = None
