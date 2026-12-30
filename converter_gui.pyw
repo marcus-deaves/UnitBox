@@ -191,7 +191,6 @@ class ConverterApp(ctk.CTk):
         self.places = 4
         self.entries = []
         self.calc_widgets = []
-        self._slider_pairs = []
         self.pair_widgets = []
         self._table_visible = False
         self._current_chart = None
@@ -211,8 +210,8 @@ class ConverterApp(ctk.CTk):
         self.font_unit = ctk.CTkFont(family="Segoe UI Light", size=17)
 
         self.mode_var = tk.StringVar(value=self.mode)
-        self.from_var = tk.StringVar(value="pascal (Pa)")
-        self.to_var = tk.StringVar(value="kilopascal (kPa)")
+        self.from_var = tk.StringVar(value="pascals")
+        self.to_var = tk.StringVar(value="kilopascals")
         self.pair_var = tk.StringVar(value="Metres to feet and inches")
 
         self.build_sidebar()
@@ -681,9 +680,6 @@ class ConverterApp(ctk.CTk):
         self.paint_rows()
         self.build_panel()
         self.update_result()
-
-    def apply_theme(self):
-        pass  # themes are applied in switch_mode / paint_rows
 
     # --- panels -------------------------------------------------------------------
 
@@ -1543,6 +1539,7 @@ class ConverterApp(ctk.CTk):
             "j": ("Energy", "joules"), "kj": ("Energy", "kilojoules"),
             "kwh": ("Energy", "kilowatt-hours"),
             "n": ("Force", "newtons"), "kn2": ("Force", "kilonewtons"),
+            "lbf": ("Force", "pound-force"),
             "deg": ("Angle", "degrees"), "rad": ("Angle", "radians"),
         })
         return aliases
@@ -1556,18 +1553,37 @@ class ConverterApp(ctk.CTk):
         text = text.strip().lower()
         if not text:
             return None
-        match = re.fullmatch(r"([\d.]+)\s*%\s*of\s+([\d.]+)", text)
+        match = re.fullmatch(r"(-?[\d.]+)\s*%\s*of\s+(-?[\d.]+)", text)
         if match:
             value = float(match.group(1)) / 100 * float(match.group(2))
             return (f"{match.group(1)}% of {match.group(2)} = {value:,.6g}",
                     ("info", None))
+        # live currency: "1200 gbp to usd" against the cached rates
         match = re.fullmatch(
-            r"([\d.]+)\s*([a-zA-Z°µ ]+?)\s+(?:in|to|->|as)\s+([a-zA-Z°µ ]+)",
+            r"(-?[\d.]+)\s*([a-z]{3})\s+(?:in|to|->|as)\s+([a-z]{3})", text)
+        if match and self.rates_cache:
+            rates = self.rates_cache.get("rates") or {}
+            src, dst = match.group(2).upper(), match.group(3).upper()
+            if src in rates and dst in rates and rates[src]:
+                amount = float(match.group(1))
+                result = amount / rates[src] * rates[dst]
+                return (f"{amount:g} {src} = {result:,.4g} {dst}",
+                        ("jump-currency", src, dst, amount))
+        match = re.fullmatch(
+            r"(-?[\d.]+)\s*([a-zA-Z°µ ]+?)\s+(?:in|to|->|as)\s+([a-zA-Z°µ ]+)",
             text)
         if match:
             aliases = self._unit_aliases()
             source = aliases.get(match.group(2).strip())
             target = aliases.get(match.group(3).strip())
+            # "kn" is knots, unless the other side is a force — then it's
+            # kilonewtons (case is lost by the lowercasing, so use context)
+            if match.group(2).strip() == "kn" and target and \
+                    target[0] == "Force":
+                source = ("Force", "kilonewtons")
+            if match.group(3).strip() == "kn" and source and \
+                    source[0] == "Force":
+                target = ("Force", "kilonewtons")
             if source and target and source[0] == target[0]:
                 value = float(match.group(1))
                 category = source[0]
@@ -1584,10 +1600,11 @@ class ConverterApp(ctk.CTk):
                 return (display, ("jump-convert", category, value,
                                   source[1], target[1]))
             return None
-        if re.fullmatch(r"[\d\s.+\-*/%()]+", text) and \
-                any(op in text for op in "+-*/%"):
+        arith = text.replace("^", "**")
+        if re.fullmatch(r"[\d\s.+\-*/%()]+", arith) and \
+                any(op in arith for op in "+-*/%"):
             try:
-                value = self._eval_arith(ast.parse(text, mode="eval"))
+                value = self._eval_arith(ast.parse(arith, mode="eval"))
                 return (f"{text} = {value:,.6g}", ("info", None))
             except Exception:
                 return None
@@ -1670,11 +1687,16 @@ class ConverterApp(ctk.CTk):
             answer = self._quick_answer(query)
             if answer:
                 listing.insert("end", f"➜  {answer[0]}")
-                self._quick_rows.append(("answer", answer[1]))
+                self._quick_rows.append(("answer", answer[1], answer[0]))
             lowered = query.lower()
             scored = []
             for mode, item in all_items:
                 name = item.lower()
+                if mode == "Engineering":
+                    about = ENG_ABOUT.get(item, "")
+                else:
+                    about = MODE_BOOKS[mode][item].get("about", "")
+                haystack = f"{name} {mode.lower()} {about.lower()}"
                 if not lowered:
                     scored.append((0, mode, item))
                 elif lowered in name:
@@ -1682,23 +1704,39 @@ class ConverterApp(ctk.CTk):
                                    mode, item))
                 elif all(part in name for part in lowered.split()):
                     scored.append((2, mode, item))
+                elif all(part in haystack for part in lowered.split()):
+                    # matches the description/mode: "tax", "3d print",
+                    # "running" find tools whose titles lack the words
+                    scored.append((3, mode, item))
             scored.sort(key=lambda row: row[0])
             for _score, mode, item in scored[:14]:
                 listing.insert("end", f"{item}   ·   {mode}")
-                self._quick_rows.append(("item", (mode, item)))
+                self._quick_rows.append(("item", (mode, item), None))
             if listing.size():
                 listing.selection_set(0)
+
+        def move(delta):
+            selection = listing.curselection()
+            if not listing.size():
+                return "break"
+            idx = (selection[0] if selection else 0) + delta
+            idx = max(0, min(listing.size() - 1, idx))
+            listing.selection_clear(0, "end")
+            listing.selection_set(idx)
+            listing.see(idx)
+            return "break"
 
         def activate(_event=None):
             selection = listing.curselection()
             if not selection or selection[0] >= len(self._quick_rows):
                 return
-            kind, payload = self._quick_rows[selection[0]]
+            kind, payload, display = self._quick_rows[selection[0]]
             win.destroy()
             self._quick_win = None
             if kind == "item":
                 self._jump_to(payload[0], payload[1])
-            elif kind == "answer" and payload and payload[0] == "jump-convert":
+            elif kind == "answer" and payload and \
+                    payload[0] == "jump-convert":
                 _tag, category, value, from_unit, to_unit = payload
                 self._jump_to("Engineering", category)
                 if category == PAIR_CATEGORY:
@@ -1708,9 +1746,24 @@ class ConverterApp(ctk.CTk):
                 self.from_var.set(from_unit)
                 self.to_var.set(to_unit)
                 self.update_result()
+            elif kind == "answer" and payload and \
+                    payload[0] == "jump-currency":
+                _tag, src, dst, amount = payload
+                self._jump_to("Money", CURRENCY_ITEM)
+                self.cur_amount.delete(0, "end")
+                self.cur_amount.insert(0, f"{amount:g}")
+                self.cur_from.set(src)
+                self.cur_to.set(dst)
+                self.update_result()
+            elif kind == "answer" and display:
+                # plain answer (arithmetic, percentage): Enter copies it
+                self.clipboard_clear()
+                self.clipboard_append(display)
 
         self._quick_var.trace_add("write", lambda *_a: refresh())
         entry.bind("<Return>", activate)
+        entry.bind("<Down>", lambda _e: move(1))
+        entry.bind("<Up>", lambda _e: move(-1))
         listing.bind("<Double-Button-1>", activate)
         listing.bind("<Return>", activate)
         win.bind("<Escape>", lambda _e: (win.destroy(),

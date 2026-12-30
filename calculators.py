@@ -135,7 +135,10 @@ def _ideal_weight(v, fmt):
     h = height_cm / 100
     rows = [f"{devine:.1f} kg", f"{robinson:.1f} kg",
             f"{18.5 * h * h:.1f} kg", f"{24.9 * h * h:.1f} kg"]
-    return f"{devine:.1f}", "kg", rows, "Devine formula, with the healthy BMI range for comparison"
+    note = "Devine formula, with the healthy BMI range for comparison"
+    if inches_over < 0:
+        note += " · below 5 ft both formulas extrapolate, treat as a rough guide"
+    return f"{devine:.1f}", "kg", rows, note
 
 
 SPLITS = {
@@ -1233,29 +1236,26 @@ def _quadratic(v, fmt):
 
 def _pythagoras(v, fmt):
     import math
-    side = v["Find"]
-    x, y = v["Side 1"], v["Side 2"]
-    if not x or not y or x <= 0 or y <= 0:
+    a, b, c = v["Leg a"], v["Leg b"], v["Hypotenuse"]
+    given = [x is not None and x > 0 for x in (a, b, c)]
+    if sum(given) != 2:
         return None
-    if side == "Hypotenuse":
-        if v["Side 1 label"] == "a":
-            a, b, c = x, y, math.hypot(x, y)
-        else:
-            a, b, c = y, x, math.hypot(x, y)
-    elif side == "Leg a":
-        if y <= x:
+    if not given[2]:
+        c = math.hypot(a, b)
+        solved = c
+    elif not given[0]:
+        if c <= b:
             return None
-        b, c = x, y
         a = math.sqrt(c * c - b * b)
+        solved = a
     else:
-        if y <= x:
+        if c <= a:
             return None
-        a, c = x, y
         b = math.sqrt(c * c - a * a)
-    missing = {"Hypotenuse": c, "Leg a": a, "Leg b": b}[side]
+        solved = b
     rows = [f"{a:.4g}", f"{b:.4g}", f"{c:.4g}", f"{a * b / 2:.4g}",
             f"{a + b + c:.4g}", f"{math.degrees(math.asin(a / c)):.1f}°"]
-    return f"{missing:.4g}", "", rows, "a² + b² = c² · angle row is opposite side a"
+    return f"{solved:.4g}", "", rows, "a² + b² = c² · angle row is opposite side a"
 
 
 MATHS_CALCULATORS = {
@@ -1293,14 +1293,12 @@ MATHS_CALCULATORS = {
                  "vertex of the parabola.",
     },
     "Pythagoras": {
-        "fields": [choice("Find", ["Hypotenuse", "Leg a", "Leg b"]),
-                   choice("Side 1 label", ["a", "b", "c"], "a"),
-                   num("Side 1"), num("Side 2")],
+        "fields": [num("Leg a", optional=True), num("Leg b", optional=True),
+                   num("Hypotenuse", optional=True)],
         "rows": ["a", "b", "c (hypotenuse)", "Area", "Perimeter", "Angle at A"],
         "compute": _pythagoras,
-        "about": "Right-angled triangles: give two sides and say which one "
-                 "is missing. For a missing leg, Side 1 is the other leg and "
-                 "Side 2 the hypotenuse.",
+        "about": "Right-angled triangles: fill in any two sides and leave "
+                 "the one you want blank, just like Ohm's Law.",
     },
 }
 
@@ -1335,6 +1333,10 @@ def _ohms_law(v, fmt):
 
 
 FILAMENTS = {"PETG": 1.27, "PLA": 1.24, "ABS": 1.05}
+# grams per metre of 1.75 mm filament per unit of density (g/cm3):
+# cross-section pi * 0.0875^2 cm2, times 100 cm, shared by both filament
+# calculators so they can never drift apart
+FILAMENT_G_PER_METRE = 3.14159265 * 0.0875 ** 2 * 100
 
 
 def _filament_cost(v, fmt):
@@ -1345,8 +1347,7 @@ def _filament_cost(v, fmt):
         return None
     per_gram = price / spool
     density = FILAMENTS[v["Material"]]
-    area_cm2 = 3.14159265 * 0.0875 ** 2      # 1.75 mm filament cross-section
-    grams_per_metre = area_cm2 * 100 * density
+    grams_per_metre = FILAMENT_G_PER_METRE * density
     metres = used / grams_per_metre
     rows = [money(used * per_gram), f"{metres:.1f} m", f"{spool / used:.1f}",
             money(per_gram * grams_per_metre)]
@@ -1847,7 +1848,7 @@ def _filament_length(v, fmt):
     if grams is None:
         return None
     density = FILAMENTS[v["Material"]]
-    per_metre = density * 2.405  # grams per metre of 1.75 mm filament
+    per_metre = density * FILAMENT_G_PER_METRE
     metres = grams / per_metre
     total = v["Spool total weight (g)"]
     if total is None:
@@ -2080,7 +2081,7 @@ FORMULAS = {
     "Voltage Divider": "Vout = {Input voltage (V)} × {R2 (Ω)} ÷ ({R1 (Ω)} + {R2 (Ω)})",
     "LED Resistor": "R = ({Supply (V)} − LED drop) ÷ ({Current (mA)} mA)",
     "Electricity Cost": "{Power (W)} W × {Hours per day} h/day at {Price per kWh (p)}p per kWh",
-    "Filament Length & Spool": "Length = weight ÷ (density × 2.405 g per metre)",
+    "Filament Length & Spool": "Length = weight ÷ (density × 2.4053 g per metre)",
     "Square Footage": "{Length} × {Width} {Unit}",
     "Paint Calculator": "Walls = 2 × ({Room length (m)} + {Room width (m)}) × {Ceiling height (m)}, less 10%",
     "Concrete Calculator": "{Length (m)} × {Width (m)} × {Depth (cm)} cm deep",
