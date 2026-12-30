@@ -90,7 +90,7 @@ class ConverterApp(tk.Tk):
     # --- layout -------------------------------------------------------------
 
     def _build_sidebar(self):
-        bar = tk.Frame(self, bg=SIDEBAR, width=218)
+        bar = tk.Frame(self, bg=SIDEBAR, width=252)
         bar.pack(side="left", fill="y")
         bar.pack_propagate(False)
         tk.Label(bar, text="Converter", font=TITLE, bg=SIDEBAR, fg=TEXT,
