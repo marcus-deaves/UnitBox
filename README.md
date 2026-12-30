@@ -1,7 +1,8 @@
 # UnitBox — Engineering, Body, Money, Date, Sport, Kitchen, Maths, Workshop & Dev
 
 A converter and calculator app that started life in 2022 as metres/feet and
-kilograms/stone. A mode menu under the title switches between nine books:
+kilograms/stone. A sidebar of colour-coded mode pills switches between
+nine books:
 
 **Engineering** — the unit converter:
 
@@ -49,7 +50,7 @@ steps, pace, barbell plate loader.
 
 **Kitchen** — grams to cups (per-ingredient densities), oven temperatures
 (°C / °F / Gas Mark), recipe scaler (paste the whole ingredient list),
-rice & pasta yields.
+rice & pasta yields, baker's percentages, air fryer converter.
 
 **Maths** — statistics for a list of numbers (mode, quartiles, both
 standard deviations, histogram chart), ratio, fraction, quadratic solver
@@ -77,12 +78,13 @@ standard published formulas.
 
 Each mode has its own colour theme — blue for Engineering, green for Body,
 orange for Money, red for Date, purple for Sport, pink for Kitchen, teal
-for Maths and indigo for Workshop. Every item carries a short summary of
-what it does, and most calculators have a chart: a category gauge for BMI
-and body fat, a growth curve for compound interest and savings goals,
-comparison bars for TDEE, macros, one-rep max training loads and more.
-The table under the result — every unit, or a calculator's breakdown —
-and the charts only appear when the window is maximised.
+for Maths, indigo for Workshop and sky blue for Dev. Every item carries a
+short summary of what it does, and many calculators have a chart: a
+category gauge for BMI and body fat, a growth curve for compound interest
+and savings goals, comparison bars for TDEE, macros, one-rep max training
+loads and more. The table under the result — every unit, or a calculator's
+breakdown — and the charts appear automatically on large windows, and
+the Details setting (Ctrl+D) can force them on or off at any size.
 
 **Quick bar** — Ctrl+K searches every calculator (titles, descriptions
 and modes), or answers directly: type "75 kg in lb", "-10 c in f",
@@ -135,8 +137,8 @@ All unit factors use the exact international definitions (1 inch = 0.0254 m,
 - `converter.py` — console version of the unit converter; also one-shot:
   `python converter.py 75 kilograms pounds`
 - `converter_gui.pyw` — GUI version: Apple-style interface (dark or
-  light), mode menu (Engineering / Body / Money / Date / Sport / Kitchen /
-  Maths / Workshop / Dev), sidebar, grouped panels, instant live results,
+  light), sidebar mode pills (Engineering / Body / Money / Date / Sport /
+  Kitchen / Maths / Workshop / Dev), grouped panels, instant live results,
   adjustable precision, swap button, copy result, and the conversion factor or
   formula shown under the result
 - `tests/` — pytest regression tests for the calculator maths:

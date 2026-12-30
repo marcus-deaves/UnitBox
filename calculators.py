@@ -95,14 +95,20 @@ def _body_fat(v, fmt):
     weight = v["Weight (kg)"] or 0
     if min(height, neck, waist) <= 0 or waist <= neck:
         return None
-    h_in, n_in, w_in, hip_in = height / 2.54, neck / 2.54, waist / 2.54, hip / 2.54
+    # the Hodgdon–Beckett density constants below are the centimetre
+    # form of the US Navy equations — the fields are already in cm, so
+    # they go in as they are (an earlier version converted to inches
+    # first, which understated the result by ~6–23 points)
     if sex == "Male":
-        denom = 1.0324 - 0.19077 * math.log10(w_in - n_in) + 0.15456 * math.log10(h_in)
+        denom = 1.0324 - 0.19077 * math.log10(waist - neck) \
+            + 0.15456 * math.log10(height)
     else:
         if hip <= 0 or waist + hip <= neck:
             return None
-        denom = 1.29579 - 0.35004 * math.log10(w_in + hip_in - n_in) \
-            + 0.22100 * math.log10(h_in)
+        denom = 1.29579 - 0.35004 * math.log10(waist + hip - neck) \
+            + 0.22100 * math.log10(height)
+    if denom <= 0:
+        return None
     bf = 495 / denom - 450
     if bf <= 0:
         return None
@@ -179,7 +185,7 @@ def _protein(v, fmt):
 
 def _water(v, fmt):
     weight, exercise = v["Weight (kg)"], v["Exercise (minutes)"] or 0
-    if weight <= 0:
+    if weight <= 0 or exercise < 0:
         return None
     base = weight * 0.035
     extra = exercise / 30 * 0.35
@@ -208,9 +214,11 @@ def _mmss(seconds):
 def _pace(v, fmt):
     distance = v["Distance (km)"]
     minutes, seconds = v["Time (minutes)"], v["Time (seconds)"] or 0
-    if distance <= 0 or minutes < 0 or (minutes == 0 and seconds == 0):
+    if distance <= 0 or minutes < 0:
         return None
     total = minutes * 60 + seconds
+    if total <= 0:
+        return None
     pace_km = total / distance
     rows = [_mmss(pace_km) + " /km", _mmss(pace_km * 1.60934) + " /mile",
             f"{distance / (total / 3600):.2f} km/h",
@@ -314,8 +322,9 @@ def _compound(v, fmt):
     else:
         balance = principal * (1 + i) ** n + monthly * (((1 + i) ** n - 1) / i)
     contributed = principal + monthly * n
+    no_contrib = principal if i == 0 else principal * (1 + i) ** n
     rows = [money(balance), money(contributed), money(balance - contributed),
-            money(principal * (1 + rate / 100) ** years)]
+            money(no_contrib)]
     return money(balance), "", rows, "Monthly compounding, contributions at month end"
 
 
@@ -681,20 +690,6 @@ def _savings_goal_chart(v):
             "series": [{"points": points, "color": "accent", "label": "Savings"}]}
 
 
-def _loan_chart(v):
-    amount, rate, years = v["Loan amount (£)"], v["Annual rate (%)"], v["Years"]
-    if not amount or years is None or rate is None or amount <= 0 or years <= 0:
-        return None
-    result = _loan(v, None)
-    monthly = float(result[0].replace("£", "").replace(",", ""))
-    total_interest = monthly * int(years * 12) - amount
-    return {"type": "bars", "unit": "",
-            "items": [("You borrow", amount, "accent"),
-                      ("Interest", max(total_interest, 0), "#ff453a"),
-                      ("Total repaid", amount + max(total_interest, 0), "#636366")],
-            "format": "money"}
-
-
 def _roi_chart(v):
     invested, returned = v["Amount invested (£)"], v["Amount returned (£)"]
     if not invested or returned is None or invested <= 0:
@@ -807,7 +802,6 @@ BODY_CALCULATORS["One-Rep Max"]["chart"] = _one_rep_max_chart
 BODY_CALCULATORS["Pace"]["chart"] = _pace_chart
 MONEY_CALCULATORS["Compound Interest"]["chart"] = _compound_chart
 MONEY_CALCULATORS["Savings Goal"]["chart"] = _savings_goal_chart
-MONEY_CALCULATORS["Loan Payment"]["chart"] = _loan_chart
 
 
 # ------------------------------------------------------------ more Omni picks
@@ -826,6 +820,8 @@ def _race_predictor(v, fmt):
     if not distance or distance <= 0 or (minutes or 0) <= 0 and seconds <= 0:
         return None
     known = (minutes or 0) * 60 + seconds
+    if known <= 0:
+        return None
 
     def predict(d):
         return known * (d / distance) ** 1.06
@@ -1057,6 +1053,32 @@ def _grams_cups(v, fmt):
     return headline, unit, rows, "US cup (236.59 ml); ingredient densities from Omni's table"
 
 
+# the standard published gas-mark table (°C) — both directions use it,
+# so a gas mark always converts to itself (the old code used one formula
+# forward and a different one back, landing half a mark out)
+GAS_MARK_TABLE = [(0.5, 120), (1, 140), (2, 150), (3, 170), (4, 180),
+                  (5, 190), (6, 200), (7, 220), (8, 230), (9, 240)]
+
+
+def _gas_to_celsius(mark):
+    if mark <= GAS_MARK_TABLE[0][0]:
+        return GAS_MARK_TABLE[0][1] - (GAS_MARK_TABLE[0][0] - mark) * 20
+    for (m0, c0), (m1, c1) in zip(GAS_MARK_TABLE, GAS_MARK_TABLE[1:]):
+        if mark <= m1:
+            return c0 + (mark - m0) * (c1 - c0) / (m1 - m0)
+    last_mark, last_c = GAS_MARK_TABLE[-1]
+    return last_c + (mark - last_mark) * 20
+
+
+def _celsius_to_gas(celsius):
+    best_mark, best_gap = None, None
+    for mark, temp in GAS_MARK_TABLE:
+        gap = abs(temp - celsius)
+        if best_gap is None or gap < best_gap:
+            best_mark, best_gap = mark, gap
+    return best_mark
+
+
 def _oven_temp(v, fmt):
     value = v["Temperature"]
     if value is None:
@@ -1069,11 +1091,10 @@ def _oven_temp(v, fmt):
     else:
         if not 0.5 <= value <= 10:
             return None
-        # Gas mark to Celsius via the standard table anchor: GM1 = 140°C
-        celsius = 140 + (value - 1) * 15.6
+        celsius = _gas_to_celsius(value)
     fahrenheit = celsius * 9 / 5 + 32
-    gas = round(((fahrenheit - 250) / 25) * 2) / 2  # gas marks come in halves
-    gas_text = f"Gas Mark {gas:g}" if 0.5 <= gas <= 10 else "—"
+    gas = _celsius_to_gas(celsius)
+    gas_text = f"Gas Mark {gas:g}" if gas is not None else "—"
     rows = [f"{celsius:.0f} °C", f"{fahrenheit:.0f} °F", gas_text,
             f"{celsius - 20:.0f} °C"]
     return f"{celsius:.0f}", "°C", rows, "Fan ovens run about 20 °C below conventional settings"
@@ -1194,6 +1215,7 @@ KITCHEN_CALCULATORS = {
 # --- Maths ---
 
 def _parse_numbers(raw):
+    import math as _math
     import re as _re
     if not raw:
         return None
@@ -1201,7 +1223,9 @@ def _parse_numbers(raw):
         nums = [float(x) for x in _re.split(r"[\s,;]+", raw.strip()) if x]
     except ValueError:
         return None
-    return nums or None
+    if not nums or not all(_math.isfinite(x) for x in nums):
+        return None  # "nan"/"inf" parse as floats but poison every result
+    return nums
 
 
 def _statistics(v, fmt):
@@ -1214,10 +1238,10 @@ def _statistics(v, fmt):
     mean = sum(nums) / n
     ordered = sorted(nums)
     median = ordered[n // 2] if n % 2 else (ordered[n // 2 - 1] + ordered[n // 2]) / 2
-    try:
-        mode_text = fmt(_st.mode(nums))
-    except _st.StatisticsError:
-        mode_text = "—"
+    modes = _st.multimode(nums)
+    # every value unique means there is no mode (statistics.mode would
+    # misleadingly report the first value)
+    mode_text = "—" if len(modes) == n and n > 1 else fmt(modes[0])
     var = sum((x - mean) ** 2 for x in nums) / n
     sample_sd = _st.stdev(nums) if n >= 2 else 0.0
     if n >= 4:
@@ -1277,10 +1301,17 @@ def _fraction(v, fmt):
         return None
     g = math.gcd(int(top), int(bottom)) if float(top).is_integer() and float(bottom).is_integer() else 1
     t, b = top / g, bottom / g
+    if b < 0:  # keep the sign on the numerator, never "5/-2"
+        t, b = -t, -b
     # trunc, not floor: -5/2 is -2 1/2, not -3 1/2
     whole = math.trunc(t / b) if abs(t) >= abs(b) and b != 0 else 0
     rem = t - whole * b
-    mixed = f"{whole} {abs(rem):.4g}/{b:.4g}" if whole else f"{t:.4g}/{b:.4g}"
+    if whole and rem == 0:
+        mixed = f"{whole:.4g}"
+    elif whole:
+        mixed = f"{whole} {abs(rem):.4g}/{b:.4g}"
+    else:
+        mixed = f"{t:.4g}/{b:.4g}"
     rows = [f"{t:.4g}/{b:.4g}", f"{top / bottom:.6g}", f"{top / bottom * 100:.4g}%",
             mixed]
     return f"{t:.4g}/{b:.4g}", "", rows, "Simplified with the greatest common divisor"
@@ -1545,6 +1576,11 @@ import datetime as _dt
 try:
     from zoneinfo import ZoneInfo as _ZoneInfo
 
+    # importing zoneinfo always succeeds on Python 3.9+; the database
+    # itself is what's missing on Windows without the tzdata package,
+    # so probe a real lookup before trusting it
+    _ZoneInfo("Europe/London")
+
     def _zone(name):
         return _ZoneInfo(name)
 
@@ -1596,17 +1632,26 @@ def _add_days(v, fmt):
     if start is None or days is None:
         return None
     days = int(days)
-    if v["Counting"] == "Calendar days":
-        result = start + _dt.timedelta(days=days)
-        counted = abs(days)
-    else:
-        step = 1 if days >= 0 else -1
-        remaining, current = abs(days), start
-        while remaining:
-            current += _dt.timedelta(days=step)
-            if current.weekday() < 5:
-                remaining -= 1
-        result, counted = current, abs(days)
+    try:
+        if v["Counting"] == "Calendar days":
+            result = start + _dt.timedelta(days=days)
+            counted = abs(days)
+        else:
+            step = 1 if days >= 0 else -1
+            remaining, current = abs(days), start
+            # whole weeks first (5 business days per 7 calendar days),
+            # then step the remainder day by day — a naive loop takes
+            # minutes of UI time on very large counts
+            weeks, remaining = divmod(remaining, 5)
+            if weeks:
+                current += _dt.timedelta(days=step * weeks * 7)
+            while remaining:
+                current += _dt.timedelta(days=step)
+                if current.weekday() < 5:
+                    remaining -= 1
+            result, counted = current, abs(days)
+    except OverflowError:
+        return None  # past the year-9999 edge of the date type
     return (result.strftime("%a %d %b %Y"), "",
             [result.strftime("%a %d %b %Y"), result.strftime("%A"),
              f"{counted}"],
@@ -1618,12 +1663,18 @@ def _age(v, fmt):
     if dob is None or on is None or on < dob:
         return None
     years = on.year - dob.year - ((on.month, on.day) < (dob.month, dob.day))
-    anchor = _dt.date(dob.year + years, dob.month, dob.day) \
-        if not (dob.month == 2 and dob.day == 29) else \
-        _dt.date(dob.year + years, 2, 28)
+    if dob.month == 2 and dob.day == 29:
+        # a Feb 29 birthday anchors on Feb 29 in leap years and Feb 28
+        # otherwise — but the monthly steps keep the original 29th as
+        # the anchor day (clamped per month below)
+        import calendar as _cal0
+        anchor = _dt.date(dob.year + years, 2,
+                          29 if _cal0.isleap(dob.year + years) else 28)
+    else:
+        anchor = _dt.date(dob.year + years, dob.month, dob.day)
     months = 0
     cursor = anchor
-    anchor_day = anchor.day
+    anchor_day = dob.day
     while True:
         year = cursor.year + (cursor.month // 12)
         month = cursor.month % 12 + 1
@@ -1728,7 +1779,8 @@ DATE_CALCULATORS = {
 def _mortgage(v, fmt):
     price, deposit = v["Price (£)"], v["Deposit (£)"]
     rate, years = v["Annual rate (%)"], v["Years"]
-    if None in (price, deposit, rate, years) or years <= 0 or price <= deposit:
+    if None in (price, deposit, rate, years) or years <= 0 \
+            or price <= deposit or price <= 0:
         return None
     loan = price - deposit
     i = rate / 100 / 12
@@ -1745,7 +1797,7 @@ def _mortgage(v, fmt):
 
 def _vat(v, fmt):
     amount, rate = v["Amount (£)"], v["Rate (%)"]
-    if amount is None or rate is None:
+    if amount is None or rate is None or rate <= -100:
         return None
     if v["Direction"] == "Add VAT (net → gross)":
         net, tax = amount, amount * rate / 100
@@ -1776,16 +1828,15 @@ def _unit_price(v, fmt):
         return None
     b = _pack_rates(v["Pack B price (£)"], v["Pack B size"],
                     v["Pack B unit"])
-    unit = v["Size unit"]
     per_word = {"weight": "g", "volume": "ml", "items": "items"}[a[2]]
     rows = [f"£{a[0]:,.2f}", f"£{a[1]:,.2f}", "—", "—", "—", "—"]
     note = "The supermarket shelf-edge comparison — add Pack B to compare two packs."
     if b is not None and b[2] == a[2]:
         rows[2], rows[3] = f"£{b[0]:,.2f}", f"£{b[1]:,.2f}"
         cheaper = "Pack A" if a[1] <= b[1] else "Pack B"
-        saving = abs(a[1] - b[1]) / max(a[1], b[1]) * 100
         rows[4] = cheaper
-        rows[5] = f"{saving:.1f}% cheaper per 1,000"
+        rows[5] = f"{abs(a[1] - b[1]) / max(a[1], b[1]) * 100:.1f}% " \
+            "cheaper per 1,000" if max(a[1], b[1]) > 0 else "—"
         note = f"{cheaper} wins — the per-1,000 rate is the fair comparison."
     elif b is not None:
         note = "Pack B uses a different kind of unit (weight vs volume vs items) — can't compare."
@@ -1936,10 +1987,13 @@ def _resistors(v, fmt):
 
 def _kwh_cost(v, fmt):
     watts, hours = v["Power (W)"], v["Hours per day"]
-    if watts is None or hours is None:
+    if watts is None or hours is None or watts < 0 or hours < 0:
         return None
-    days = v["Days"] or 30
-    price = v["Price per kWh (p)"] or 24.5
+    days = 30 if v["Days"] is None else v["Days"]
+    price = 24.5 if v["Price per kWh (p)"] is None \
+        else v["Price per kWh (p)"]
+    if days <= 0 or price < 0:
+        return None
     kwh = watts / 1000 * hours * days
     cost = kwh * price / 100
     return (f"£{cost:,.2f}", f"over {days:g} days",
@@ -2069,11 +2123,13 @@ def _fmt_clock(seconds):
 
 def _race_splits(v, fmt):
     seconds = _parse_time_text(v["Target time"])
-    if seconds is None:
+    if seconds is None or seconds <= 0:
         return None
     distances = {"5K": 5.0, "10K": 10.0, "Half marathon": 21.0975,
                  "Marathon": 42.195}
     distance = v["Custom distance (km)"] or distances[v["Distance"]]
+    if distance <= 0:
+        return None
     pace_km = seconds / distance
     rows = [_fmt_clock(pace_km), _fmt_clock(pace_km * 1.609344)]
     for mark in (5, 10, 15, 20, 25, 30, 35, 40):
@@ -2251,8 +2307,8 @@ def _take_home(v, fmt):
     if pay > 50270:
         ni += (pay - 50270) * 0.02
     loan = 0.0
-    thresholds = {"Plan 1": (24990, 0.09), "Plan 2": (28470, 0.09),
-                  "Plan 4": (31395, 0.09), "Postgraduate": (21000, 0.06)}
+    thresholds = {"Plan 1": (26065, 0.09), "Plan 2": (28470, 0.09),
+                  "Plan 4": (32745, 0.09), "Postgraduate": (21000, 0.06)}
     if plan in thresholds:
         threshold, rate = thresholds[plan]
         loan = max(0.0, pay - threshold) * rate
@@ -2294,7 +2350,8 @@ def _break_even(v, fmt):
     fixed = v["Fixed costs (£)"]
     price = v["Price per unit (£)"]
     variable = v["Variable cost per unit (£)"]
-    if None in (fixed, price, variable) or price <= variable or fixed < 0:
+    if None in (fixed, price, variable) or price <= variable \
+            or price <= 0 or fixed < 0:
         return None
     contribution = price - variable
     units = math.ceil(fixed / contribution)
@@ -2380,10 +2437,12 @@ def _base_convert(v, fmt):
     base = {"Binary (2)": 2, "Octal (8)": 8, "Decimal (10)": 10,
             "Hexadecimal (16)": 16}[v["From base"]]
     lowered = raw.lower()
-    for prefix in ("0x", "0b", "0o"):
-        if lowered.startswith(prefix):
-            raw = raw[2:]
-            break
+    # only strip the prefix that belongs to the selected base — "0b1"
+    # is a perfectly good hexadecimal number (177), not binary with a
+    # stray prefix
+    own_prefix = {2: "0b", 8: "0o", 16: "0x"}.get(base)
+    if own_prefix and lowered.startswith(own_prefix):
+        raw = raw[2:]
     if not raw:
         return None
     try:
@@ -2409,13 +2468,24 @@ def _gcd_lcm(v, fmt):
 
 def _combinations(v, fmt):
     import math
+    import sys
     n, r = v["n"], v["r"]
     if n is None or r is None or n < 0 or r < 0 or r > n or n > 10000:
         return None
     n, r = int(n), int(r)
-    rows = [f"{math.comb(n, r):,}", f"{math.perm(n, r):,}",
-            f"{math.factorial(r):,}", f"{math.factorial(n):,}"]
-    return f"{math.comb(n, r):,}", "combinations", rows, \
+    # 10000! has ~35,660 digits — past Python 3.11's default 4,300-digit
+    # int-to-string limit, so raise it just for this formatting
+    old_limit = sys.get_int_max_str_digits()
+    try:
+        if old_limit < 40000:
+            sys.set_int_max_str_digits(40000)
+        rows = [f"{math.comb(n, r):,}", f"{math.perm(n, r):,}",
+                f"{math.factorial(r):,}", f"{math.factorial(n):,}"]
+        headline = f"{math.comb(n, r):,}"
+    finally:
+        if old_limit < 40000:
+            sys.set_int_max_str_digits(old_limit)
+    return headline, "combinations", rows, \
         "nCr ignores order (lottery, committees); nPr counts it (podiums, codes)"
 
 
@@ -2744,6 +2814,9 @@ def _resistor_finder(v, fmt):
 def _resistor_chart(v):
     bands = [v["Band 1"], v["Band 2"], v["Multiplier band"],
              v["Tolerance band"]]
+    # a "None" tolerance (±20%) means the resistor simply has no 4th
+    # band — draw three bands rather than looking up a colour for it
+    bands = [name for name in bands if name != "None"]
     return {"type": "resistor",
             "bands": [RESISTOR_HEX[name] for name in bands],
             "labels": bands}
@@ -2919,7 +2992,6 @@ DEV_CALCULATORS = {
 # ---------------------------------------------------------- roadmap 4 build
 
 def _colour_chart(v):
-    import colorsys
     import re as _re
     raw = (v["Colour"] or "").strip()
     rgb_match = _re.fullmatch(
@@ -3005,17 +3077,26 @@ def _cidr(v, fmt):
     except ValueError:
         return None
     hosts = network.num_addresses
-    if network.prefixlen <= 30 and hosts > 2:
+    if network.version == 6:
+        # IPv6 has no broadcast address and no network/broadcast
+        # reservation — every address in the range is usable
+        broadcast = "— (IPv6 has none)"
+        usable = f"{network.network_address} – " \
+            f"{network.network_address + hosts - 1}"
+        count = f"{hosts:,}"
+    elif network.prefixlen <= 30 and hosts > 2:
+        broadcast = str(network.broadcast_address)
         usable = f"{network.network_address + 1} – {network.broadcast_address - 1}"
         count = f"{hosts - 2:,}"
     else:
+        broadcast = str(network.broadcast_address)
         usable = "—"
         count = f"{hosts:,}"
-    rows = [str(network.network_address), str(network.broadcast_address),
+    rows = [str(network.network_address), broadcast,
             str(network.netmask), f"/{network.prefixlen}", count, usable,
             str(address)]
     return str(network.network_address), "network", rows, \
-        "IPv4 subnet maths via the standard ipaddress library"
+        "Subnet maths via the standard ipaddress library"
 
 
 def _encode_decode(v, fmt):
@@ -3052,15 +3133,22 @@ def _cron_explain(v, fmt):
         values = set()
         for chunk in field.split(","):
             step = 1
-            if "/" in chunk:
+            had_step = "/" in chunk
+            if had_step:
                 chunk, step_text = chunk.split("/", 1)
                 step = int(step_text)
+                if step <= 0:
+                    raise ValueError("step must be positive")
             if chunk == "*":
                 start, end = lo, hi
             elif "-" in chunk:
                 start, end = (int(x) for x in chunk.split("-", 1))
+            elif had_step:
+                start, end = int(chunk), hi  # "5/15" steps from 5 to the max
             else:
                 start = end = int(chunk)
+            if start < lo or end > hi or start > end:
+                raise ValueError("field value out of range")
             values.update(range(start, end + 1, step))
         return values
 
@@ -3073,6 +3161,8 @@ def _cron_explain(v, fmt):
     except (ValueError, IndexError):
         return None
     dow = {0 if d == 7 else d for d in dow}  # cron: 0 and 7 are Sunday
+    dom_restricted = parts[2] != "*"
+    dow_restricted = parts[4] != "*"
 
     def describe(field, every, parsed, names=None):
         if field == "*":
@@ -3095,18 +3185,37 @@ def _cron_explain(v, fmt):
                f"day-of-month {describe(parts[2], 'every day', dom)} · "
                f"month {describe(parts[3], 'every month', months, month_names)} · "
                f"weekday {describe(parts[4], 'every day', dow, day_names)}")
+    # next runs: step day by day (checking month / day-of-month /
+    # day-of-week once per day) and only scan the minutes of matching
+    # days — stepping minute by minute for up to a year made impossible
+    # expressions (31 Feb) churn through ~600k iterations per keystroke.
+    # Standard cron rule: when BOTH day-of-month and day-of-week are
+    # restricted, a day matches if EITHER does.
+    def day_matches(day):
+        if day.month not in months:
+            return False
+        cron_dow = (day.weekday() + 1) % 7
+        if dom_restricted and dow_restricted:
+            return day.day in dom or cron_dow in dow
+        return day.day in dom and cron_dow in dow
+
     runs = []
-    moment = _d.datetime.now().replace(second=0, microsecond=0) + \
-        _d.timedelta(minutes=1)
-    steps = 0
-    while len(runs) < 3 and steps < 600_000:
-        cron_dow = (moment.weekday() + 1) % 7
-        if moment.minute in minutes and moment.hour in hours and \
-                moment.day in dom and moment.month in months and \
-                cron_dow in dow:
-            runs.append(moment.strftime("%a %d %b %Y %H:%M"))
-        moment += _d.timedelta(minutes=1)
-        steps += 1
+    now = _d.datetime.now().replace(second=0, microsecond=0)
+    first = now + _d.timedelta(minutes=1)
+    day = first.date()
+    times = sorted((h, m) for h in hours for m in minutes)
+    for _ in range(370):
+        if len(runs) >= 3:
+            break
+        if day_matches(day):
+            for hour, minute in times:
+                moment = _d.datetime(day.year, day.month, day.day,
+                                     hour, minute)
+                if moment >= first:
+                    runs.append(moment.strftime("%a %d %b %Y %H:%M"))
+                    if len(runs) >= 3:
+                        break
+        day += _d.timedelta(days=1)
     while len(runs) < 3:
         runs.append("— (not within a year)")
     rows = [parts[0], parts[1], parts[2], parts[3], parts[4],
@@ -3234,12 +3343,14 @@ DEV_CALCULATORS["Hash"] = {
 def _esteps(v, fmt):
     current, requested, measured = v["Current E-steps"], \
         v["Requested (mm)"], v["Measured (mm)"]
-    if None in (current, requested, measured) or measured <= 0:
+    if None in (current, requested, measured) or measured <= 0 \
+            or requested <= 0:
         return None
     new_steps = current * requested / measured
     error = (measured - requested) / requested * 100
     rows = [f"{new_steps:.1f}", f"{error:+.1f}%",
-            "Over-extruding" if error > 0 else "Under-extruding",
+            "Over-extruding" if error > 0 else
+            "Under-extruding" if error < 0 else "Spot on",
             f"{current:g}"]
     return f"{new_steps:.1f}", "steps/mm", rows, \
         "New steps = current × requested ÷ measured — re-run the test " \
@@ -3262,8 +3373,13 @@ def _capacitor_code(v, fmt):
     raw = (v["Code"] or "").strip()
     if len(raw) != 3 or not raw.isdigit():
         return None
-    pf = int(raw[:2]) * 10 ** int(raw[2])
-    rows = [f"{pf:,} pF", f"{pf / 1000:g} nF", f"{pf / 1e6:g} µF"]
+    # EIA code: the third digit is a multiplier — but 8 and 9 are
+    # special (x0.01 and x0.1), not 10^8 and 10^9
+    digit = int(raw[2])
+    multiplier = {8: 0.01, 9: 0.1}.get(digit, 10 ** digit)
+    pf = int(raw[:2]) * multiplier
+    pf_text = f"{int(pf):,} pF" if pf == int(pf) else f"{pf:g} pF"
+    rows = [pf_text, f"{pf / 1000:g} nF", f"{pf / 1e6:g} µF"]
     return f"{pf / 1000:g}", "nF", rows, \
         "First two digits are the value, the third is the multiplier " \
         "(zeros), in picofarads"
@@ -3283,6 +3399,8 @@ def _timer_555(v, fmt):
                 f"{duty:.1f}%", f"{(r1 + r2) * capacitance / 1000:.4g} s"]
         return f"{freq:,.4g}", "Hz", rows, \
             "f = 1.44 / ((R1 + 2·R2) · C) with R in kΩ, C in µF"
+    if r1 <= 0:
+        return None
     pulse = 1.1 * r1 * capacitance / 1000
     rows = [f"{pulse:.4g} s", f"{pulse * 1000:.4g} ms", "—",
             f"{r1 * capacitance / 1000:.4g} s"]
@@ -3298,7 +3416,10 @@ def _tile_estimator(v, fmt):
     if None in (room_l, room_w, tile_l, tile_w) or \
             min(room_l, room_w, tile_l, tile_w) <= 0:
         return None
-    wastage = wastage or 10
+    if wastage is None:
+        wastage = 10  # blank means the usual 10% — an explicit 0 is real
+    if wastage < 0:
+        return None
     area = room_l * room_w
     tile_area = tile_l * tile_w / 10000
     exact = area / tile_area
@@ -3381,10 +3502,13 @@ def _bakers_percent(v, fmt):
     flour, hydration = v["Flour (g)"], v["Hydration (%)"]
     salt_pct = v["Salt (%)"]
     starter_pct = v["Starter (%)"]
-    if not flour or not hydration or flour <= 0:
+    if flour is None or hydration is None or flour <= 0 \
+            or hydration <= 0:
         return None
     salt_pct = 2 if salt_pct is None else salt_pct
     starter_pct = 0 if starter_pct is None else starter_pct
+    if salt_pct < 0 or starter_pct < 0:
+        return None
     water = flour * hydration / 100
     salt = flour * salt_pct / 100
     starter = flour * starter_pct / 100
@@ -3436,7 +3560,7 @@ def _mortgage_overpay(v, fmt):
         return None
     balance = price - deposit
     months = int(years * 12)
-    if balance <= 0 or months <= 0 or overpay < 0:
+    if balance <= 0 or months <= 0 or overpay < 0 or rate <= -100:
         return None
     i = rate / 100 / 12
     payment = balance / months if i == 0 else \

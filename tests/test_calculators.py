@@ -247,3 +247,95 @@ def test_colour_contrast():
         {"Colour": "#0a84ff"})
     assert abs(chart["contrast_white"] - 3.65) < 0.05
     assert abs(chart["contrast_black"] - 5.76) < 0.05
+
+
+# ------------------------------------------- audit regressions (Dec 2026)
+
+def test_body_fat_uses_centimetre_constants():
+    # US Navy / Hodgdon-Beckett reference cases, computed in cm
+    male = C.BODY_CALCULATORS["Body Fat"]["compute"](
+        {"Sex": "Male", "Height (cm)": 178.0, "Neck (cm)": 38.0,
+         "Waist (cm)": 85.0, "Hip (cm) — women": None,
+         "Weight (kg)": 80.0}, FMT)
+    assert male[0] == "16.4"
+    female = C.BODY_CALCULATORS["Body Fat"]["compute"](
+        {"Sex": "Female", "Height (cm)": 165.0, "Neck (cm)": 33.0,
+         "Waist (cm)": 75.0, "Hip (cm) — women": 98.0,
+         "Weight (kg)": 65.0}, FMT)
+    assert female[0] == "28.4"
+
+
+def test_take_home_student_loan_thresholds_2025_26():
+    # Plan 1 £26,065 and Plan 4 £32,745 for 2025/26 (were 2024/25 figures)
+    for plan, threshold in (("Plan 1", 26065), ("Plan 4", 32745)):
+        out = C.MONEY_CALCULATORS["UK Take-Home Pay"]["compute"](
+            {"Gross salary (£)": 40000.0, "Pension (%)": 0.0,
+             "Student loan": plan}, FMT)
+        loan = money_of(out[2][4])
+        assert abs(loan - (40000 - threshold) * 0.09) < 0.02
+
+
+def test_compound_no_contributions_row_matches_headline():
+    out = C.MONEY_CALCULATORS["Compound Interest"]["compute"](
+        {"Starting amount (£)": 10000.0, "Monthly contribution (£)": 0.0,
+         "Annual return (%)": 10.0, "Years": 10.0}, FMT)
+    assert out[2][3] == out[2][0]  # no-contributions == final balance
+
+
+def test_gas_mark_round_trip():
+    for mark in ("1", "4", "6"):
+        out = C.KITCHEN_CALCULATORS["Oven Temperature"]["compute"](
+            {"Temperature": float(mark), "Given in": "Gas Mark"}, FMT)
+        assert out[2][2] == f"Gas Mark {mark}"
+
+
+def test_age_leap_day_birthday():
+    import datetime as _d
+    out = C.DATE_CALCULATORS["Age Calculator"]["compute"](
+        {"Date of birth": _d.date(2000, 2, 29),
+         "On date": _d.date(2024, 2, 29)}, FMT)
+    assert out[2][:3] == ["24", "0", "0"]
+
+
+def test_resistor_chart_none_tolerance():
+    chart = C.WORKSHOP_CALCULATORS["Resistor Code"]["chart"](
+        {"Band 1": "Brown", "Band 2": "Black",
+         "Multiplier band": "Red", "Tolerance band": "None"})
+    assert len(chart["bands"]) == 3  # no 4th band to draw, no KeyError
+
+
+def test_cron_rejects_out_of_range_and_steps_from_value():
+    assert C.DEV_CALCULATORS["Cron Explainer"]["compute"](
+        {"Cron expression": "* * * 99 *"}, FMT) is None
+    assert C.DEV_CALCULATORS["Cron Explainer"]["compute"](
+        {"Cron expression": "* * * * 8"}, FMT) is None
+    out = C.DEV_CALCULATORS["Cron Explainer"]["compute"](
+        {"Cron expression": "5/15 * * * *"}, FMT)
+    assert "5, 20, 35, 50" in out[3]
+
+
+def test_absolute_zero_rejected_by_engine():
+    import pytest
+    with pytest.raises(ValueError):
+        convert_temperature(-300, "celsius", "fahrenheit")
+    with pytest.raises(ValueError):
+        convert_temperature(-500, "kelvin", "celsius")
+
+
+def test_zero_division_guards():
+    # each of these used to raise ZeroDivisionError
+    assert C.MONEY_CALCULATORS["VAT"]["compute"](
+        {"Amount (£)": 100.0, "Rate (%)": -100.0,
+         "Direction": "Remove VAT (gross → net)"}, FMT) is None
+    assert C.WORKSHOP_CALCULATORS["E-Steps Calibration"]["compute"](
+        {"Current E-steps": 93.0, "Requested (mm)": 0.0,
+         "Measured (mm)": 95.0}, FMT) is None
+    assert C.MONEY_CALCULATORS["Mortgage"]["compute"](
+        {"Price (£)": 0.0, "Deposit (£)": -100.0,
+         "Annual rate (%)": 5.0, "Years": 25.0}, FMT) is None
+    assert C.MONEY_CALCULATORS["Break-Even"]["compute"](
+        {"Fixed costs (£)": 1000.0, "Price per unit (£)": 0.0,
+         "Variable cost per unit (£)": -5.0}, FMT) is None
+    assert C.SPORT_CALCULATORS["Pace"]["compute"](
+        {"Distance (km)": 5.0, "Time (minutes)": 5.0,
+         "Time (seconds)": -300.0}, FMT) is None

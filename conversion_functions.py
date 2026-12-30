@@ -156,13 +156,19 @@ def convert(value, category, from_unit, to_unit):
 
 
 def convert_temperature(value, from_unit, to_unit):
-    """Convert between celsius, fahrenheit and kelvin (via celsius)."""
+    """Convert between celsius, fahrenheit and kelvin (via celsius).
+
+    Raises ValueError below absolute zero, so every front-end (GUI,
+    quick bar, console) rejects impossible temperatures the same way.
+    """
     if from_unit == "fahrenheit":
         celsius = (value - 32.0) * 5.0 / 9.0
     elif from_unit == "kelvin":
         celsius = value - 273.15
     else:
         celsius = value
+    if celsius < -273.15 - 1e-9:
+        raise ValueError("below absolute zero (-273.15 °C)")
 
     if to_unit == "fahrenheit":
         return celsius * 9.0 / 5.0 + 32.0
@@ -180,14 +186,17 @@ POUNDS_PER_STONE = 14
 
 
 def metres_to_feet_inches(metres):
-    """Convert metres to (feet, inches), inches rounded to 1 decimal place."""
-    total_inches = metres / METRES_PER_INCH
+    """Convert metres to (feet, inches), inches rounded to 1 decimal place.
+    Negative lengths keep their sign on both parts (-1 m is -3 ft -3.4 in,
+    not the floor-division mix -4 ft +8.6 in)."""
+    sign = -1 if metres < 0 else 1
+    total_inches = abs(metres) / METRES_PER_INCH
     feet = int(total_inches // INCHES_PER_FOOT)
     inches = round(total_inches - feet * INCHES_PER_FOOT, 1)
     if inches == 12.0:  # rounding carried over into the next foot
         feet += 1
         inches = 0.0
-    return feet, inches
+    return sign * feet, sign * inches
 
 
 def feet_inches_to_metres(feet, inches):
@@ -196,14 +205,16 @@ def feet_inches_to_metres(feet, inches):
 
 
 def kilograms_to_stone_pounds(kilograms):
-    """Convert kilograms to (stone, pounds), pounds rounded to a whole number."""
-    total_pounds = kilograms / KILOGRAMS_PER_POUND
+    """Convert kilograms to (stone, pounds), pounds rounded to a whole
+    number. Negative weights keep their sign on both parts."""
+    sign = -1 if kilograms < 0 else 1
+    total_pounds = abs(kilograms) / KILOGRAMS_PER_POUND
     stone = int(total_pounds // POUNDS_PER_STONE)
     pounds = round(total_pounds - stone * POUNDS_PER_STONE)
     if pounds == POUNDS_PER_STONE:  # rounding carried over into the next stone
         stone += 1
         pounds = 0
-    return stone, pounds
+    return sign * stone, sign * pounds
 
 
 def stone_pounds_to_kilograms(stone, pounds):
@@ -259,6 +270,19 @@ def unit_aliases():
         "n": ("Force", "newtons"), "kn2": ("Force", "kilonewtons"),
         "lbf": ("Force", "pound-force"),
         "deg": ("Angle", "degrees"), "rad": ("Angle", "radians"),
+        "s": ("Time", "seconds"), "ms": ("Time", "milliseconds"),
+        "us": ("Time", "microseconds"), "ns": ("Time", "nanoseconds"),
+        "min": ("Time", "minutes"), "hr": ("Time", "hours"),
+        "yr": ("Time", "years (365.25 d)"),
+        "year": ("Time", "years (365.25 d)"),
+        "years": ("Time", "years (365.25 d)"),
+        "bps": ("Data Transfer Rate", "bits per second"),
+        "kbps": ("Data Transfer Rate", "kilobits per second"),
+        "mbps": ("Data Transfer Rate", "megabits per second"),
+        "gbps": ("Data Transfer Rate", "gigabits per second"),
+        "kb/s": ("Data Transfer Rate", "kilobytes per second"),
+        "mb/s": ("Data Transfer Rate", "megabytes per second"),
+        "mib/s": ("Data Transfer Rate", "mebibytes per second"),
     })
     _ALIASES_CACHE = aliases
     return aliases

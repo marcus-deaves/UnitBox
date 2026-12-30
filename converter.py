@@ -56,7 +56,11 @@ def convert_category(category):
         return
     value = get_number(f"How many {from_unit}? ", allow_negative=(category == "Temperature"))
     if category == "Temperature":
-        result = convert_temperature(value, from_unit, to_unit)
+        try:
+            result = convert_temperature(value, from_unit, to_unit)
+        except ValueError:
+            print("That is below absolute zero (-273.15 °C).")
+            return
     else:
         result = convert(value, category, from_unit, to_unit)
     print(f"{value:g} {from_unit} equals {result:.4g} {to_unit}.")
@@ -147,8 +151,12 @@ def one_shot(argv):
     if source_hit and target_hit and source_hit[0] == target_hit[0]:
         category = source_hit[0]
         if category == "Temperature":
-            result = convert_temperature(value, source_hit[1],
-                                         target_hit[1])
+            try:
+                result = convert_temperature(value, source_hit[1],
+                                             target_hit[1])
+            except ValueError:
+                print("That is below absolute zero (-273.15 °C).")
+                return 2
             print(f"{value:g} {source_hit[1]} = {result:g} {target_hit[1]}")
             return 0
         result = convert(value, category, source_hit[1], target_hit[1])
@@ -162,7 +170,11 @@ def one_shot(argv):
     temp_source = resolve(source_name, TEMPERATURE_UNITS)
     temp_target = resolve(target_name, TEMPERATURE_UNITS)
     if temp_source and temp_target:
-        result = convert_temperature(value, temp_source, temp_target)
+        try:
+            result = convert_temperature(value, temp_source, temp_target)
+        except ValueError:
+            print("That is below absolute zero (-273.15 °C).")
+            return 2
         print(f"{value:g} {temp_source} = {result:g} {temp_target}")
         return 0
     for category, units in UNITS.items():

@@ -2,11 +2,12 @@
 
 Run with pythonw (the .pyw extension) to open it without a console window.
 Dark, Apple-style interface with a category sidebar, live results, an
-all-units table and matplotlib charts (shown when the window is maximised).
+all-units table and matplotlib charts (breakdown and charts follow the
+Details setting: automatic on large windows, or forced on/off).
 
-Modes: Engineering (unit conversions), Body, Money, Sport, Kitchen, Maths
-and Workshop calculators — the calculator sets were picked from Omni
-Calculator's catalogues. Each mode has its own accent colour.
+Modes: Engineering (unit conversions), Body, Money, Date, Sport, Kitchen,
+Maths, Workshop and Dev calculators — the calculator sets were picked
+from Omni Calculator's catalogues. Each mode has its own accent colour.
 
 Needs two packages:  py -m pip install customtkinter matplotlib
 Without customtkinter a small window shows that command instead; without
@@ -186,11 +187,17 @@ THEMES = {
 }
 
 def on_accent(colour):
-    """Readable text colour on a mode accent: dark on the bright
-    accents (sky, green, orange, teal), white on the deep ones."""
+    """Readable text colour on a mode accent, by WCAG relative
+    luminance: dark text wherever it beats white on contrast (the old
+    Rec.601 luma threshold left white text at ~3.5:1 on the blue, red,
+    purple and pink accents — under the 4.5:1 AA line)."""
+    def linear(channel):
+        c = channel / 255
+        return c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4
+
     r, g, b = (int(colour[i:i + 2], 16) for i in (1, 3, 5))
-    luminance = (0.299 * r + 0.587 * g + 0.114 * b) / 255
-    return "#141415" if luminance > 0.55 else "white"
+    luminance = 0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b)
+    return "#141415" if luminance > 0.179 else "white"
 
 
 STATE_PATH = Path(__file__).with_name("converter_state.json")
@@ -265,18 +272,25 @@ class ConverterApp(ctk.CTk):
         self._state = self._load_state()
         saved_geometry = self._state.get("geometry")
         if saved_geometry:
-            try:
+            # signed offsets need a real parse: a maximised window saves
+            # e.g. "1739x907+-8+-8", which the old split-on-"+" turned
+            # into empty strings and threw the geometry away
+            match = re.fullmatch(r"(\d+)x(\d+)([+-]\d+)([+-]\d+)",
+                                 saved_geometry)
+            if match:
+                width, x, y = int(match.group(1)), int(match.group(3)), \
+                    int(match.group(4))
                 # only restore if the saved position is on a current
                 # screen (monitors come and go)
-                width = int(saved_geometry.split("x")[0])
-                offsets = saved_geometry.replace("-", "+").split("+")
-                x, y = int(offsets[1]), int(offsets[2])
                 if -50 < x < self.winfo_screenwidth() - 100 and \
                         -10 < y < self.winfo_screenheight() - 60 and \
                         900 <= width <= 4000:
                     self.geometry(saved_geometry)
-            except (ValueError, IndexError):
-                pass
+            if self._state.get("zoomed"):
+                try:
+                    self.state("zoomed")
+                except tk.TclError:
+                    pass
         if self._state.get("topmost"):
             self.attributes("-topmost", True)
         if self._resolved_theme() == "light":
@@ -364,10 +378,16 @@ class ConverterApp(ctk.CTk):
         self.bind_all("<Control-D>", lambda _e: self._cycle_details())
         self.bind_all("<Control-t>", lambda _e: self._toggle_topmost())
         self.bind_all("<Control-T>", lambda _e: self._toggle_topmost())
-        self.bind_all("<Control-z>", lambda _e: self._undo_reset())
-        self.bind_all("<Control-Z>", lambda _e: self._undo_reset())
+        self.bind_all("<Control-z>", lambda _e: self._ctrl_z())
+        self.bind_all("<Control-Z>", lambda _e: self._ctrl_z())
         self.bind_all("<Control-equal>", lambda _e: self._set_zoom(
             float(self._state.get("zoom", 1.0)) + 0.1))
+        self.bind_all("<Control-plus>", lambda _e: self._set_zoom(
+            float(self._state.get("zoom", 1.0)) + 0.1))
+        self.bind_all("<Control-KP_Add>", lambda _e: self._set_zoom(
+            float(self._state.get("zoom", 1.0)) + 0.1))
+        self.bind_all("<Control-KP_Subtract>", lambda _e: self._set_zoom(
+            float(self._state.get("zoom", 1.0)) - 0.1))
         self.bind_all("<Control-minus>", lambda _e: self._set_zoom(
             float(self._state.get("zoom", 1.0)) - 0.1))
         self.bind_all("<Control-0>", lambda _e: self._set_zoom(1.0))
@@ -396,6 +416,7 @@ class ConverterApp(ctk.CTk):
         win.title("Keyboard shortcuts")
         win.geometry("400x430")
         win.transient(self)
+        win.bind("<Escape>", lambda _e: win.destroy())
         lines = [
             ("Ctrl+K", "Quick bar — search & instant answers"),
             ("Ctrl+H", "History"),
@@ -406,6 +427,7 @@ class ConverterApp(ctk.CTk):
             ("Ctrl+P", "Pin / unpin the current tool"),
             ("Ctrl+T", "Always on top"),
             ("Ctrl+Shift+C", "Copy the result"),
+            ("Ctrl+,", "Settings"),
             ("Alt+S", "Swap units or currencies"),
             ("Ctrl+scroll / +/−/0", "Zoom the interface"),
             ("F1", "This list"),
@@ -423,19 +445,40 @@ class ConverterApp(ctk.CTk):
 
     @staticmethod
     def _load_state():
+        candidates = []
         for path in (STATE_PATH, FALLBACK_STATE_PATH):
             try:
-                return json.loads(path.read_text(encoding="utf-8"))
+                data = json.loads(path.read_text(encoding="utf-8"))
+                if isinstance(data, dict):
+                    candidates.append((path.stat().st_mtime, data))
             except Exception:
                 continue
-        return {}
+        if not candidates:
+            return {}
+        # newest wins: if the main file was read-only and saves went to
+        # the fallback, the fallback is the live one — reading the main
+        # file first would silently discard everything saved there
+        data = max(candidates, key=lambda c: c[0])[1]
+        # sanitise the enum-ish fields: a hand-edited or corrupt value
+        # must not crash the theme/format/details cycling later
+        if data.get("theme") not in ("dark", "light", "system"):
+            data.pop("theme", None)
+        if data.get("details") not in ("auto", "on", "off"):
+            data.pop("details", None)
+        if data.get("fmt_mode") not in ("fixed", "sci", "si"):
+            data.pop("fmt_mode", None)
+        if not isinstance(data.get("places", 4), int) or \
+                not 0 <= data.get("places", 4) <= 8:
+            data.pop("places", None)
+        return data
 
     @staticmethod
     def _write_state_file(path, payload):
         """Atomic write: temp file + os.replace, so a crash mid-save
-        can never truncate the real state file."""
+        can never truncate the real state file. The temp name carries
+        the pid so two running instances can't race on one .tmp."""
         import os
-        temp = path.with_suffix(".tmp")
+        temp = path.with_suffix(f".{os.getpid()}.tmp")
         temp.write_text(payload, encoding="utf-8")
         os.replace(temp, path)
 
@@ -449,6 +492,7 @@ class ConverterApp(ctk.CTk):
             "last_item": self.selection,
             "places": self.places,
             "geometry": self.geometry(),
+            "zoomed": self.state() == "zoomed",
         })
         payload = json.dumps(self._state)
         try:
@@ -471,6 +515,18 @@ class ConverterApp(ctk.CTk):
             self._persist_after = None
         self._persist_now(self._pending_summary)
         self.destroy()
+
+    def _flush_persist(self):
+        """Run any debounced persist NOW, under the tool that scheduled
+        it. Switching tools first would log the old tool's summary
+        against the new tool's name and inputs."""
+        if self._persist_after is not None:
+            try:
+                self.after_cancel(self._persist_after)
+            except tk.TclError:
+                pass
+            self._persist_after = None
+            self._persist_now(self._pending_summary)
 
     def _schedule_persist(self, summary=None):
         """Debounced: snapshot inputs, log to history, save state."""
@@ -727,7 +783,7 @@ class ConverterApp(ctk.CTk):
     def _pin_menu(self, event, pin):
         menu = tk.Menu(self, tearoff=0, bg=PANEL, fg=TEXT,
                        activebackground=self.accent,
-                       activeforeground="white", bd=0)
+                       activeforeground=on_accent(self.accent), bd=0)
 
         def move(delta):
             index = self.pins.index(pin)
@@ -829,8 +885,8 @@ class ConverterApp(ctk.CTk):
         welcome_text = (
             "New here? Press Ctrl+K and type things like “75 kg in lb” or "
             "“1200 gbp to usd”. Fields accept maths (150*1.2), breakdown "
-            "rows click-to-copy, and My Profile (sidebar) prefills your "
-            "Body tools.")
+            "rows click-to-copy, and My Profile (in Settings) prefills "
+            "your Body tools.")
         ctk.CTkLabel(self.welcome_frame, text=welcome_text,
                      font=self.font_note, text_color=SECONDARY, anchor="w",
                      justify="left", wraplength=560).pack(
@@ -970,7 +1026,7 @@ class ConverterApp(ctk.CTk):
                       command=lambda: self.change_places(1)).pack(
                           side="left", padx=(6, 0))
         self.format_button = ctk.CTkButton(
-            self.controls, text=f"Format: {self.fmt_mode.capitalize()}",
+            self.controls, text=f"Format: {self._format_label()}",
             width=118, height=32, corner_radius=8, fg_color=CONTROL,
             hover_color=HOVER, text_color=TEXT, font=self.font_label,
             command=self._cycle_format)
@@ -1062,6 +1118,7 @@ class ConverterApp(ctk.CTk):
     # --- mode / selection ---------------------------------------------------------
 
     def switch_mode(self):
+        self._flush_persist()
         self.mode = self.mode_var.get()
         self.accent, self.accent_press = THEMES[self.mode]
         self.selection = MODE_ITEMS[self.mode][0]
@@ -1079,6 +1136,7 @@ class ConverterApp(ctk.CTk):
         self.update_result()
 
     def select_item(self, name):
+        self._flush_persist()
         self.selection = name
         if self.mode == "Engineering":
             self.category = name
@@ -1091,6 +1149,11 @@ class ConverterApp(ctk.CTk):
     def build_panel(self):
         for child in self.panel.winfo_children():
             child.destroy()
+        # reset the grid weights too: a two-column form configures
+        # column 3, and without this the next one-column form splits
+        # its width with an empty weighted column and shrinks
+        for column in range(6):
+            self.panel.grid_columnconfigure(column, weight=0)
         self.entries = []
         self.calc_widgets = []
         self._slider_pairs = []
@@ -1125,6 +1188,12 @@ class ConverterApp(ctk.CTk):
                                             after=self.controls2.winfo_children()[0])
         else:
             self.schedule_button.pack_forget()
+        # a new tool starts at the top of the workspace, not wherever
+        # the previous tool was scrolled to
+        try:
+            self.scroll._parent_canvas.yview_moveto(0)
+        except Exception:
+            pass
 
     def _rebuild_table_rows(self):
         for col in self.table_cols:
@@ -1291,7 +1360,14 @@ class ConverterApp(ctk.CTk):
                                                     slider, colbase=colbase)
                 self.calc_widgets.append((field, entry))
                 self.entries.append(entry)
-        if self.entries:
+        # focus the main text box on area tools (Recipe Scaler, Base64)
+        # — it isn't in self.entries, so without this the focus lands
+        # on a minor field or nowhere
+        area_box = next((w for f, w in self.calc_widgets
+                         if f["type"] == "area"), None)
+        if area_box is not None:
+            area_box.focus_set()
+        elif self.entries:
             self.entries[0].focus_set()
         # inline helpers: Today for date tools, Now for the timestamp,
         # a fresh roll for the Generator
@@ -1450,10 +1526,22 @@ class ConverterApp(ctk.CTk):
         key, snapshot = saved
         self._last_reset = None
         if key != self._inputs_key():
-            mode, item = key.split("|", 1)
-            self._jump_to(mode, item)
+            # keys are "Mode:Item" (plus ":Pair" for the classic pairs)
+            parts = key.split(":")
+            if len(parts) >= 2:
+                self._jump_to(parts[0], parts[1])
         self._apply_snapshot(snapshot)
         self.update_result()
+
+    def _ctrl_z(self):
+        """Ctrl+Z undoes a Reset — but not while editing a text box,
+        where it must stay the text widget's own undo."""
+        try:
+            if isinstance(self.focus_get(), tk.Text):
+                return
+        except Exception:
+            pass
+        self._undo_reset()
 
     # --- settings: theme, units, startup, profile, zoom ---------------------
 
@@ -1562,8 +1650,12 @@ class ConverterApp(ctk.CTk):
         if not path:
             return
         self._save_state()
-        Path(path).write_text(json.dumps(self._state, indent=1),
-                              encoding="utf-8")
+        try:
+            Path(path).write_text(json.dumps(self._state, indent=1),
+                                  encoding="utf-8")
+        except OSError:
+            self.note_label.configure(
+                text="Couldn't write the backup there.")
 
     def _import_backup(self, win=None):
         from tkinter import filedialog
@@ -1580,20 +1672,40 @@ class ConverterApp(ctk.CTk):
             self.note_label.configure(
                 text="That file isn't a UnitBox backup.")
             return
-        self._write_state_file(STATE_PATH, json.dumps(data))
+        # apply it to the LIVE state: the old version wrote the file
+        # and asked for a restart, but _on_close then saved the old
+        # in-memory state straight over the import — the backup was
+        # silently lost
+        self._flush_persist()
+        self._state = data
+        self.pins = data.get("pins", [])
+        self.history = data.get("history", [])
+        self.saved_inputs = data.get("inputs", {})
+        self.rates_cache = data.get("rates")
+        self.places = data.get("places", 4) \
+            if isinstance(data.get("places", 4), int) else 4
+        self.fmt_mode = data.get("fmt_mode", "fixed")
+        self.places_label.configure(text=str(self.places))
+        self.format_button.configure(
+            text=f"Format: {self._format_label()}")
+        self._save_state()
+        self.build_pins()
+        self.build_panel()
+        self.update_result()
         if win is not None:
             win.destroy()
-        self.note_label.configure(
-            text="Backup imported — restart UnitBox to apply it.")
+        self.note_label.configure(text="Backup imported.")
 
     def _open_data_folder(self):
         import os
         import subprocess
+        import sys
         folder = str(STATE_PATH.parent)
         try:
             os.startfile(folder)  # Windows
         except AttributeError:
-            subprocess.run(["xdg-open", folder], check=False)
+            opener = "open" if sys.platform == "darwin" else "xdg-open"
+            subprocess.run([opener, folder], check=False)
 
     def _set_palette(self, theme):
         globals().update(PALETTES[theme])
@@ -1621,6 +1733,10 @@ class ConverterApp(ctk.CTk):
         self.build_main()
         self.build_panel()
         self.update_result()
+        # the rebuild starts from _table_visible = False; re-apply the
+        # Details preference or an "on" setting stays hidden until the
+        # user happens to resize the window
+        self._apply_details_pref()
 
     def _cycle_units(self):
         current = self._state.get("units_pref", "Metric")
@@ -1644,7 +1760,7 @@ class ConverterApp(ctk.CTk):
         self._refresh_setting_buttons()
 
     def _swap_shortcut(self):
-        if self.mode == "Engineering":
+        if self.mode == "Engineering" and self.category != PAIR_CATEGORY:
             self.swap_units()
         elif self.mode == "Money" and self.selection == CURRENCY_ITEM:
             self._swap_currencies()
@@ -1719,7 +1835,8 @@ class ConverterApp(ctk.CTk):
 
         ctk.CTkButton(win, text="Save profile", height=36, corner_radius=9,
                       fg_color=self.accent, hover_color=self.accent_press,
-                      text_color="white", font=self.font_label,
+                      text_color=on_accent(self.accent),
+                      font=self.font_label,
                       command=save).pack(fill="x", padx=16, pady=(10, 14))
 
     def _apply_profile(self):
@@ -1758,7 +1875,7 @@ class ConverterApp(ctk.CTk):
         listing = tk.Listbox(win, bg=PANEL, fg=TEXT, bd=0,
                              highlightthickness=0, font=("Segoe UI", 12),
                              selectbackground=self.accent,
-                             selectforeground="white", activestyle="none")
+                             selectforeground=on_accent(self.accent), activestyle="none")
         listing.pack(fill="both", expand=True, padx=14)
         names = sorted(presets)
         for name in names:
@@ -1817,12 +1934,10 @@ class ConverterApp(ctk.CTk):
     # --- chaining: send this result into another calculator -----------------
 
     def _open_chain(self):
-        import re as _re
-        match = _re.search(r"-?[\d,]+(?:\.\d+)?",
-                           self.readout.cget("text").replace("£", ""))
-        if not match:
+        number = self._readout_number(self.readout.cget("text"))
+        if number is None:
             return
-        value = match.group(0).replace(",", "")
+        value = f"{number:.10g}"
         targets = []
         for mode, book in MODE_BOOKS.items():
             for item, spec in book.items():
@@ -1856,7 +1971,7 @@ class ConverterApp(ctk.CTk):
         listing = tk.Listbox(win, bg=PANEL, fg=TEXT, bd=0,
                              highlightthickness=0, font=("Segoe UI", 12),
                              selectbackground=self.accent,
-                             selectforeground="white", activestyle="none")
+                             selectforeground=on_accent(self.accent), activestyle="none")
         listing.pack(fill="both", expand=True, padx=14, pady=(0, 14))
         shown = list(targets)
 
@@ -1988,6 +2103,10 @@ class ConverterApp(ctk.CTk):
 
     def _set_chart(self, chart):
         self._current_chart = chart
+        # the rendered figure belongs to the previous chart until the
+        # debounced redraw runs — invalidate it so Save Chart can never
+        # export a stale chart from another tool
+        self._mpl_fig = None
         self._sync_chart_visibility()
         if self.chart_frame.winfo_manager() == "pack":
             self._schedule_chart_draw()
@@ -2025,7 +2144,10 @@ class ConverterApp(ctk.CTk):
             return
         width = max(self.chart_frame.winfo_width() - 16, 240)
         self._chart_drawn_width = self.chart_frame.winfo_width()
-        fig = Figure(figsize=(width / 100, 2.2), facecolor=PANEL)
+        # 1.92in at 100dpi = 192px, placed at y=8 inside the 208px
+        # frame — the old 2.2in figure overhung and lost its bottom
+        # ~20px (axis labels, gauge legend) to clipping
+        fig = Figure(figsize=(width / 100, 1.92), facecolor=PANEL)
         FigureCanvasAgg(fig)
         self._mpl_fig = fig
         self._hover_artists = []
@@ -2231,7 +2353,12 @@ class ConverterApp(ctk.CTk):
             all_y.append(chart["hline"][0])
         x_span = (max(all_x) - min(all_x)) or 1
         ax.set_xlim(min(all_x) - x_span * 0.02, max(all_x) + x_span * 0.02)
-        ax.set_ylim(0, max(all_y) * 1.10 if max(all_y) > 0 else 1)
+        # include negative values: a hard floor of 0 cut the dipping
+        # half of parabolas (x² − 4) off entirely
+        y_lo = min(0.0, min(all_y))
+        y_hi = max(all_y)
+        ax.set_ylim(y_lo * 1.10 if y_lo < 0 else 0,
+                    y_hi * 1.10 if y_hi > 0 else (0 if y_lo < 0 else 1))
         ax.yaxis.set_major_formatter(
             FuncFormatter(lambda v, _p: self._chart_value(chart, v)))
         if chart.get("x_unit") == "years":
@@ -2341,9 +2468,19 @@ class ConverterApp(ctk.CTk):
         exponent = int(math.floor(math.log10(abs(value)) / 3) * 3)
         exponent = max(-12, min(12, exponent))
         scaled = value / 10 ** exponent
-        text = f"{scaled:.{self.places}g}"
+        # fixed decimals sized to the digit count: the old :g format
+        # flipped to scientific notation ("5e+02 k") at low precisions
+        digits = len(str(int(abs(scaled)))) if abs(scaled) >= 1 else 1
+        decimals = max(0, self.places - digits)
+        text = f"{scaled:.{decimals}f}"
+        if decimals:
+            text = text.rstrip("0").rstrip(".")
         return f"{text} {prefixes[exponent]}" if prefixes[exponent] \
             else text
+
+    def _format_label(self):
+        return {"fixed": "Fixed", "sci": "Sci", "si": "SI"}.get(
+            getattr(self, "fmt_mode", "fixed"), "Fixed")
 
     def _cycle_format(self):
         order = ["fixed", "sci", "si"]
@@ -2352,7 +2489,7 @@ class ConverterApp(ctk.CTk):
         self._state["fmt_mode"] = self.fmt_mode
         self._save_state()
         self.format_button.configure(
-            text=f"Format: {self.fmt_mode.capitalize()}")
+            text=f"Format: {self._format_label()}")
         self.update_result()
 
     def _cycle_details(self):
@@ -2393,13 +2530,27 @@ class ConverterApp(ctk.CTk):
 
     @staticmethod
     def _readout_number(text):
-        match = re.search(r"-?[\d,]+(?:\.\d+)?", (text or "").replace("£", ""))
+        """The numeric value behind a readout, for Snapshot/Chain.
+        Handles the Scientific and SI-prefix formats the readout can
+        be in; times ("4:30") and pairs ("5 ft 10 in") have no single
+        value, so they return None instead of a wrong fragment."""
+        text = (text or "").replace("£", "").strip()
+        if not text or ":" in text:
+            return None
+        match = re.fullmatch(
+            r"(-?[\d,]+(?:\.\d+)?(?:e[+-]?\d+)?)\s*([kMGTmµn])?",
+            text, flags=re.I)
         if not match:
             return None
         try:
-            return float(match.group(0).replace(",", ""))
+            value = float(match.group(1).replace(",", ""))
         except ValueError:
             return None
+        multipliers = {"k": 1e3, "M": 1e6, "G": 1e9, "T": 1e12,
+                       "m": 1e-3, "µ": 1e-6, "n": 1e-9}
+        if match.group(2) in multipliers:
+            value *= multipliers[match.group(2)]
+        return value
 
     def _take_snapshot(self):
         text = self.readout.cget("text")
@@ -2452,6 +2603,11 @@ class ConverterApp(ctk.CTk):
             self._save_chart_png(path)
 
     def _save_chart_png(self, path):
+        if not MPL_OK:
+            self.note_label.configure(
+                text="Charts need matplotlib — install it with: "
+                     "py -m pip install matplotlib")
+            return
         if self._mpl_fig is None and self._current_chart is not None:
             # chart exists but was never drawn (details hidden): render
             # it offscreen just for the export
@@ -2473,11 +2629,24 @@ class ConverterApp(ctk.CTk):
                 self._mpl_swatch(chart)
             elif chart["type"] == "stack":
                 self._mpl_stack(chart)
-            fig.savefig(path, dpi=300, facecolor=fig.get_facecolor())
-            self._mpl_fig = None
+            try:
+                fig.savefig(path, dpi=300, facecolor=fig.get_facecolor())
+            except Exception:
+                self.note_label.configure(
+                    text="Couldn't save the chart there.")
+                return
+            finally:
+                self._mpl_fig = None
+                self._mpl_line_data = None
         else:
-            self._mpl_fig.savefig(path, dpi=300,
-                                    facecolor=self._mpl_fig.get_facecolor())
+            try:
+                self._mpl_fig.savefig(
+                    path, dpi=300,
+                    facecolor=self._mpl_fig.get_facecolor())
+            except Exception:
+                self.note_label.configure(
+                    text="Couldn't save the chart there.")
+                return
         self.note_label.configure(text=f"Chart saved to {path}")
 
     # --- amortisation / growth schedule ---------------------------------------
@@ -2524,19 +2693,19 @@ class ConverterApp(ctk.CTk):
             payment = balance / months if i == 0 else \
                 balance * i / (1 - (1 + i) ** -months)
             rows = []
-            for year in range(1, int(years) + 1):
+            month = 0
+            while month < months and balance > 0:
                 start, interest = balance, 0.0
-                for _ in range(12):
+                for _ in range(min(12, months - month)):
                     month_interest = balance * i
                     interest += month_interest
                     balance -= payment - month_interest
+                    month += 1
                     if balance <= 0:
                         balance = 0.0
                         break
-                rows.append((year, start, interest,
-                             (start - balance) , balance))
-                if balance <= 0:
-                    break
+                rows.append(((month + 11) // 12, start, interest,
+                             (start - balance), balance))
             return ("Year", "Start", "Interest", "Principal", "Balance"), rows
         if item == "Compound Interest":
             principal = v.get("Starting amount (£)")
@@ -2544,18 +2713,34 @@ class ConverterApp(ctk.CTk):
             rate, years = v.get("Annual return (%)"), v.get("Years")
             if None in (principal, rate, years):
                 return None
+            # monthly compounding, contributions at month end — the
+            # same maths as the calculator itself, so the schedule's
+            # final balance matches the headline (it used to compound
+            # annually here and disagree by thousands)
+            i = rate / 100 / 12
+            total_months = int(years * 12)
+            if total_months <= 0:
+                return None
             balance = principal
             rows = []
-            for year in range(1, int(years) + 1):
+            month = 0
+            while month < total_months:
                 start = balance
-                balance = balance * (1 + rate / 100) + monthly * 12
-                rows.append((year, start, balance - start - monthly * 12,
-                             monthly * 12, balance))
+                added = 0.0
+                for _ in range(min(12, total_months - month)):
+                    balance = balance * (1 + i) + monthly
+                    added += monthly
+                    month += 1
+                rows.append(((month + 11) // 12, start,
+                             balance - start - added, added, balance))
             return ("Year", "Start", "Growth", "Added", "Balance"), rows
         return None
 
     def _open_schedule(self):
-        built = self._schedule_rows()
+        try:
+            built = self._schedule_rows()
+        except Exception:
+            built = None
         if built is None:
             self.note_label.configure(
                 text="Schedules are available for Mortgage, Loan Payment "
@@ -2590,11 +2775,15 @@ class ConverterApp(ctk.CTk):
             if not path:
                 return
             import csv
-            with open(path, "w", newline="", encoding="utf-8") as handle:
-                writer = csv.writer(handle)
-                writer.writerow(header)
-                for row in rows:
-                    writer.writerow(row)
+            try:
+                with open(path, "w", newline="", encoding="utf-8") as handle:
+                    writer = csv.writer(handle)
+                    writer.writerow(header)
+                    for row in rows:
+                        writer.writerow(row)
+            except OSError:
+                self.note_label.configure(
+                    text="Couldn't write the schedule export there.")
 
         buttons = ctk.CTkFrame(win, fg_color="transparent")
         buttons.pack(pady=(0, 12))
@@ -2621,18 +2810,23 @@ class ConverterApp(ctk.CTk):
     def _num_or_expr(self, raw):
         """Parse a number — or a small expression like 150*1.2 or 500/2,
         evaluated with the quick bar's bounded evaluator."""
+        import math
         raw = (raw or "").strip()
         if not raw:
             return None
         try:
-            return float(raw)
+            value = float(raw)
+            # float() accepts "inf" and "nan" — neither is a usable
+            # input, and both poison downstream maths and charts
+            return value if math.isfinite(value) else None
         except ValueError:
             pass
         if re.fullmatch(r"[\d\s.+\-*/%()^]+", raw) and \
-                any(op in raw for op in "+-*/%"):
+                any(op in raw for op in "+-*/%^"):
             try:
-                return float(self._eval_arith(
+                value = float(self._eval_arith(
                     ast.parse(raw.replace("^", "**"), mode="eval")))
+                return value if math.isfinite(value) else None
             except Exception:
                 return None
         return None
@@ -2752,11 +2946,23 @@ class ConverterApp(ctk.CTk):
                     widget.configure(
                         border_width=1 if bad else 0,
                         border_color="#ff453a" if bad else CONTROL)
-        result = spec["compute"](values, self._fmt) if valid else None
+        result = None
+        if valid:
+            try:
+                result = spec["compute"](values, self._fmt)
+            except Exception:
+                result = None  # an impossible combination, not a crash
         if result is None:
             self._set_readout("—")
             self.readout_unit_label.configure(text="")
-            if valid:
+            if valid and not any(
+                    values.get(field["label"]) not in (None, "")
+                    for field, _w in self.calc_widgets
+                    if field["type"] != "choice"):
+                # a completely blank all-optional form (Ohm's Law,
+                # Pythagoras) isn't an error — just say nothing
+                self.note_label.configure(text="")
+            elif valid:
                 # every field parsed, but the combination itself is
                 # impossible (payment never clears the balance, deposit
                 # bigger than the price, dates the wrong way round…)
@@ -2801,7 +3007,11 @@ class ConverterApp(ctk.CTk):
         self.note_label.configure(text=formula if formula else note)
         self._set_table(rows)
         chart_fn = spec.get("chart")
-        self._set_chart(chart_fn(values) if chart_fn else None)
+        try:
+            chart = chart_fn(values) if chart_fn else None
+        except Exception:
+            chart = None
+        self._set_chart(chart)
         self._schedule_persist(f"{headline} {unit}".strip())
 
     def _table_texts(self, values):
@@ -2911,12 +3121,18 @@ class ConverterApp(ctk.CTk):
     def _currency_status_text(self):
         if not hasattr(self, "cur_status"):
             return
-        if self.rates_cache:
-            when = datetime.fromtimestamp(
-                self.rates_cache["fetched"]).strftime("%d %b %H:%M")
-            self.cur_status.configure(text=f"Rates as of {when} · open.er-api.com")
-        else:
-            self.cur_status.configure(text="No rates cached yet")
+        try:
+            if self.rates_cache:
+                when = datetime.fromtimestamp(
+                    self.rates_cache["fetched"]).strftime("%d %b %H:%M")
+                text = f"Rates as of {when} · open.er-api.com"
+                if time.time() - self.rates_cache["fetched"] > 24 * 3600:
+                    text += " · stale — hit Refresh rates"
+                self.cur_status.configure(text=text)
+            else:
+                self.cur_status.configure(text="No rates cached yet")
+        except tk.TclError:
+            pass  # panel was rebuilt while a fetch was in flight
 
     def _fetch_rates(self, manual=False):
         if self._rates_fetching:
@@ -2953,12 +3169,24 @@ class ConverterApp(ctk.CTk):
                                         "fetched": _time.time()}
                     self._save_state()
                     self._currency_status_text()
+                    # the From/To menus were built from the short list
+                    # (or an older cache): refresh them with the full
+                    # fetched set
+                    if self.mode == "Money" and \
+                            self.selection == CURRENCY_ITEM:
+                        try:
+                            self._filter_currencies()
+                        except tk.TclError:
+                            pass
                     self.update_result()
                 elif hasattr(self, "cur_status"):
-                    self.cur_status.configure(
-                        text="Couldn't fetch — offline, using cached rates"
-                        if self.rates_cache else
-                        "Couldn't fetch rates — check your connection")
+                    try:
+                        self.cur_status.configure(
+                            text="Couldn't fetch — offline, using cached rates"
+                            if self.rates_cache else
+                            "Couldn't fetch rates — check your connection")
+                    except tk.TclError:
+                        pass  # panel rebuilt while fetching
             try:
                 self.after(0, done)
             except tk.TclError:
@@ -2983,7 +3211,7 @@ class ConverterApp(ctk.CTk):
         rate = custom
         if rate is None and self.rates_cache:
             rates = self.rates_cache["rates"]
-            if source in rates and target in rates:
+            if rates.get(source) and rates.get(target):
                 rate = rates[target] / rates[source]
         if amount is None or rate is None or rate == 0:
             self._set_readout("—")
@@ -3159,13 +3387,18 @@ class ConverterApp(ctk.CTk):
 
     def _export_history(self, path):
         import csv
-        with open(path, "w", newline="", encoding="utf-8") as handle:
-            writer = csv.writer(handle)
-            writer.writerow(["time", "mode", "calculator", "result"])
-            for entry in self.history:
-                writer.writerow([entry.get("time", ""), entry.get("mode", ""),
-                                 entry.get("item", ""),
-                                 entry.get("summary", "")])
+        try:
+            with open(path, "w", newline="", encoding="utf-8") as handle:
+                writer = csv.writer(handle)
+                writer.writerow(["time", "mode", "calculator", "result"])
+                for entry in self.history:
+                    writer.writerow([entry.get("time", ""),
+                                     entry.get("mode", ""),
+                                     entry.get("item", ""),
+                                     entry.get("summary", "")])
+        except OSError:
+            self.note_label.configure(
+                text="Couldn't write the history export there.")
 
     def _copy_history_entry(self, entry):
         self.clipboard_clear()
@@ -3206,7 +3439,6 @@ class ConverterApp(ctk.CTk):
 
     # --- quick bar (Ctrl+K) -------------------------------------------------------
 
-    @staticmethod
     @staticmethod
     def _unit_aliases():
         return unit_aliases()
@@ -3260,7 +3492,7 @@ class ConverterApp(ctk.CTk):
                     f"{feet} ft {inches:g} in",
                     ("jump-convert", "Length", metres, "metres", "feet"))
         match = re.fullmatch(
-            r"(-?[\d.]+)\s*([a-zA-Z°µ ]+?)\s+(?:in|to|->|as)\s+([a-zA-Z°µ ]+)",
+            r"(-?[\d.]+)\s*([a-zA-Z°µ0-9/ ]+?)\s+(?:in|to|->|as)\s+([a-zA-Z°µ0-9/ ]+)",
             text)
         if match:
             aliases = self._unit_aliases()
@@ -3278,7 +3510,11 @@ class ConverterApp(ctk.CTk):
                 value = float(match.group(1))
                 category = source[0]
                 if category == "Temperature":
-                    result = convert_temperature(value, source[1], target[1])
+                    try:
+                        result = convert_temperature(value, source[1],
+                                                     target[1])
+                    except ValueError:
+                        return None  # below absolute zero
                     display = f"{value:g} {source[1]} = {result:,.6g} {target[1]}"
                 elif category == "Mass" and target[1].startswith("stone") \
                         and source[1].startswith("kilogram"):
@@ -3382,7 +3618,7 @@ class ConverterApp(ctk.CTk):
         listing = tk.Listbox(win, bg=PANEL, fg=TEXT, bd=0,
                              highlightthickness=0, font=("Segoe UI", 12),
                              selectbackground=self.accent,
-                             selectforeground="white", activestyle="none")
+                             selectforeground=on_accent(self.accent), activestyle="none")
         listing.pack(fill="both", expand=True, padx=14, pady=(0, 14))
         self._quick_list = listing
         self._quick_rows = []
