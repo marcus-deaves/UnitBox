@@ -56,4 +56,7 @@ GUI: double-click `converter_gui.pyw` — the `.pyw` extension runs it with
 pythonw, so no console window opens alongside it. From a terminal:
 `pyw converter_gui.pyw`
 
-No dependencies — everything is Python standard library (Tkinter for the GUI).
+The converter and calculators are pure Python standard library. The charts
+are drawn with matplotlib (`py -m pip install matplotlib`); without it the
+app still runs in full, the chart area simply shows the install command
+instead of a chart.

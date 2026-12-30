@@ -17,6 +17,20 @@ renders identically on Windows.
 
 import tkinter as tk
 
+try:
+    import matplotlib
+
+    matplotlib.use("TkAgg")
+    from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg
+    from matplotlib.figure import Figure
+    from matplotlib.ticker import FuncFormatter
+
+    _fonts = {f.name for f in matplotlib.font_manager.fontManager.ttflist}
+    matplotlib.rcParams["font.family"] = "Segoe UI" if "Segoe UI" in _fonts else "DejaVu Sans"
+    MPL_OK = True
+except Exception:
+    MPL_OK = False
+
 from calculators import BODY_CALCULATORS, MONEY_CALCULATORS
 from conversion_functions import (
     TEMPERATURE_UNITS,
@@ -229,12 +243,18 @@ class ConverterApp(tk.Tk):
         self.table_labels = []
         self.chart_title = tk.Label(main, text="CHART", font=SECTION, bg=BG,
                                     fg=FAINT, anchor="w")
-        self.chart_canvas = tk.Canvas(main, bg=PANEL, height=190,
-                                      highlightthickness=0)
-        self.chart_canvas.bind("<Configure>", lambda _e: self._draw_chart())
-        self.chart_canvas.bind("<Motion>", self._on_chart_motion)
-        self.chart_canvas.bind("<Leave>", lambda _e: self._draw_chart())
-        self._line_plot = None
+        self.chart_frame = tk.Frame(main, bg=PANEL, height=216)
+        self.chart_frame.bind("<Configure>", self._on_chart_frame_resize)
+        self._mpl_canvas = None
+        self._mpl_fig = None
+        self._hover_artists = []
+        self._mpl_line_data = None
+        self._chart_drawn_size = None
+        if not MPL_OK:
+            tk.Label(self.chart_frame,
+                     text="Charts need matplotlib.\nInstall it with:  py -m pip install matplotlib",
+                     font=LABEL, bg=PANEL, fg=SECONDARY, justify="center").pack(
+                         expand=True)
 
     def _stepper_button(self, parent, text, delta):
         button = tk.Button(parent, text=text, font=LABEL_MED, bg=FIELD, fg=TEXT,
@@ -452,25 +472,32 @@ class ConverterApp(tk.Tk):
 
     def _sync_chart_visibility(self):
         show = bool(self._table_visible) and self._current_chart is not None
-        packed = self.chart_canvas.winfo_manager() == "pack"
+        packed = self.chart_frame.winfo_manager() == "pack"
         if show and not packed:
             self.chart_title.pack(fill="x", pady=(18, 6), before=self.controls)
-            self.chart_canvas.pack(fill="x", before=self.controls)
+            self.chart_frame.pack(fill="x", before=self.controls)
             self._draw_chart()
         elif not show and packed:
             self.chart_title.pack_forget()
-            self.chart_canvas.pack_forget()
+            self.chart_frame.pack_forget()
 
     def _set_chart(self, chart):
         self._current_chart = chart
         self._sync_chart_visibility()
-        if self.chart_canvas.winfo_manager() == "pack":
+        if self.chart_frame.winfo_manager() == "pack":
             self._draw_chart()
+
+    def _on_chart_frame_resize(self, event):
+        if self.chart_frame.winfo_manager() != "pack":
+            return
+        size = (event.width, event.height)
+        if self._chart_drawn_size and \
+                abs(size[0] - self._chart_drawn_size[0]) < 12:
+            return
+        self._draw_chart()
 
     def _fmt(self, value):
         return f"{value:.{self.places}f}"
-
-    # --- chart drawing ---------------------------------------------------------
 
     def _chart_color(self, color):
         return self.accent if color == "accent" else color
@@ -487,198 +514,6 @@ class ConverterApp(tk.Tk):
                 return f"£{value / 1000:,.1f}k"
             return f"£{value:,.0f}"
         return f"{value:,.0f}{chart.get('unit', '')}"
-
-    def _draw_chart(self):
-        canvas = self.chart_canvas
-        canvas.delete("all")
-        chart = self._current_chart
-        if chart is None or canvas.winfo_manager() != "pack":
-            return
-        width = max(canvas.winfo_width(), 200)
-        height = max(canvas.winfo_height(), 120)
-        if chart["type"] == "gauge":
-            self._draw_gauge(canvas, chart, width, height)
-        elif chart["type"] == "bars":
-            self._draw_bars(canvas, chart, width, height)
-        elif chart["type"] == "line":
-            self._draw_line(canvas, chart, width, height)
-
-    def _draw_gauge(self, canvas, chart, width, height):
-        lo, hi = chart["min"], chart["max"]
-        x0, x1 = 18, width - 18
-        bar_y, bar_h = 52, 26
-
-        def px(value):
-            return x0 + (value - lo) / (hi - lo) * (x1 - x0)
-
-        start = lo
-        for to, color, label in chart["segments"]:
-            canvas.create_rectangle(px(start), bar_y, px(to), bar_y + bar_h,
-                                    fill=color, outline="")
-            canvas.create_text(px(to), bar_y + bar_h + 14, text=f"{to:g}",
-                               fill=SECONDARY, font=("Segoe UI", 9))
-            if px(to) - px(start) > 64:
-                canvas.create_text((px(start) + px(to)) / 2, bar_y + bar_h + 34,
-                                   text=label, fill=SECONDARY, font=("Segoe UI", 9))
-            start = to
-        value = min(max(chart["value"], lo), hi)
-        mx = px(value)
-        canvas.create_line(mx - 7, bar_y - 16, mx + 7, bar_y - 2, fill="white", width=3)
-        canvas.create_line(mx - 7, bar_y - 2, mx + 7, bar_y - 16, fill="white", width=3)
-        canvas.create_text(mx, 16, text=f"{value:.1f}", fill=TEXT,
-                           font=("Segoe UI", 13, "bold"))
-        canvas.create_text(x0, height - 8, text="✕ = your result", fill=FAINT,
-                           font=("Segoe UI", 9), anchor="w")
-
-    def _draw_bars(self, canvas, chart, width, height):
-        items = chart["items"]
-        top, bottom = 30, height - 26
-        left, right = 14, width - 14
-        peak = max(value for _n, value, _c in items) * 1.18 or 1
-        slot = (right - left) / len(items)
-        bar_w = min(slot * 0.55, 90)
-        for i, (name, value, color) in enumerate(items):
-            cx = left + slot * i + slot / 2
-            bar_h = max((value / peak) * (bottom - top), 1)
-            canvas.create_rectangle(cx - bar_w / 2, bottom - bar_h,
-                                    cx + bar_w / 2, bottom,
-                                    fill=self._chart_color(color), outline="")
-            canvas.create_text(cx, bottom - bar_h - 12,
-                               text=self._chart_value(chart, value), fill=TEXT,
-                               font=("Segoe UI", 10, "bold"))
-            canvas.create_text(cx, bottom + 13, text=name, fill=SECONDARY,
-                               font=("Segoe UI", 9))
-        canvas.create_line(left, bottom, right, bottom, fill=FAINT)
-
-    @staticmethod
-    def _dim(hex_color, factor=0.35):
-        """Blend a #rrggbb colour towards the panel background."""
-        r = int(hex_color[1:3], 16)
-        g = int(hex_color[3:5], 16)
-        b = int(hex_color[5:7], 16)
-        br, bg_, bb = 0x2C, 0x2C, 0x2E
-        return "#{:02x}{:02x}{:02x}".format(
-            int(br + (r - br) * factor), int(bg_ + (g - bg_) * factor),
-            int(bb + (b - bb) * factor))
-
-    def _draw_line(self, canvas, chart, width, height):
-        left, right, top, bottom = 58, width - 14, 16, height - 24
-        points = [p for s in chart["series"] for p in s["points"]]
-        xs = [p[0] for p in points]
-        ys = [p[1] for p in points]
-        if chart.get("hline"):
-            ys.append(chart["hline"][0])
-        x_lo, x_hi = min(xs), max(xs)
-        y_lo, y_hi = min(ys), max(ys)
-        if y_lo > 0:
-            y_lo = 0
-        y_hi = y_hi * 1.08 if y_hi > 0 else y_hi + 1
-        if x_hi == x_lo:
-            x_hi = x_lo + 1
-        if y_hi == y_lo:
-            y_hi = y_lo + 1
-        self._line_plot = {"chart": chart, "left": left, "right": right,
-                           "top": top, "bottom": bottom, "x_lo": x_lo,
-                           "x_hi": x_hi, "y_lo": y_lo, "y_hi": y_hi}
-
-        def px(x):
-            return left + (x - x_lo) / (x_hi - x_lo) * (right - left)
-
-        def py(y):
-            return bottom - (y - y_lo) / (y_hi - y_lo) * (bottom - top)
-
-        # soft horizontal gridlines with value labels
-        for frac in (0, 0.25, 0.5, 0.75, 1.0):
-            gy = bottom - frac * (bottom - top)
-            gvalue = y_lo + frac * (y_hi - y_lo)
-            canvas.create_line(left, gy, right, gy,
-                               fill="#3a3a3c" if frac else FAINT)
-            canvas.create_text(left - 6, gy, text=self._chart_value(chart, gvalue),
-                               fill=FAINT, font=("Segoe UI", 8), anchor="e")
-        if chart.get("hline"):
-            hy, hlabel = chart["hline"]
-            canvas.create_line(left, py(hy), right, py(hy), fill="#ff453a",
-                               dash=(5, 4), width=1.5)
-            canvas.create_text(right, py(hy) - 10, text=hlabel, fill="#ff453a",
-                               font=("Segoe UI", 9), anchor="e")
-        for idx, series in enumerate(chart["series"]):
-            color = self._chart_color(series["color"])
-            coords = []
-            for x, y in series["points"]:
-                coords += [px(x), py(y)]
-            if idx == 0 and len(coords) >= 4:
-                area = coords + [px(series["points"][-1][0]), bottom,
-                                 px(series["points"][0][0]), bottom]
-                canvas.create_polygon(*area, fill=self._dim(color), outline="",
-                                      smooth=True)
-            if len(coords) >= 4:
-                canvas.create_line(*coords, fill=color, width=2.5, smooth=True)
-            ex, ey = series["points"][-1]
-            canvas.create_oval(px(ex) - 3, py(ey) - 3, px(ex) + 3, py(ey) + 3,
-                               fill=color, outline="")
-            if series.get("label"):
-                canvas.create_text(px(ex) - 6, py(ey) - 12, text=series["label"],
-                                   fill=color, font=("Segoe UI", 9, "bold"),
-                                   anchor="e")
-
-    def _on_chart_motion(self, event):
-        plot = self._line_plot
-        chart = self._current_chart
-        if plot is None or chart is None or chart.get("type") != "line":
-            return
-        if self.chart_canvas.winfo_manager() != "pack":
-            return
-        left, right = plot["left"], plot["right"]
-        if not (left <= event.x <= right):
-            return
-        x_data = plot["x_lo"] + (event.x - left) / (right - left) * \
-            (plot["x_hi"] - plot["x_lo"])
-        self._draw_chart()
-        canvas = self.chart_canvas
-
-        def px(x):
-            return left + (x - plot["x_lo"]) / (plot["x_hi"] - plot["x_lo"]) * (right - left)
-
-        def py(y):
-            return plot["bottom"] - (y - plot["y_lo"]) / \
-                (plot["y_hi"] - plot["y_lo"]) * (plot["bottom"] - plot["top"])
-
-        def interp(points, x):
-            if x <= points[0][0]:
-                return points[0][1]
-            for (x1, y1), (x2, y2) in zip(points, points[1:]):
-                if x1 <= x <= x2:
-                    if x2 == x1:
-                        return y2
-                    return y1 + (y2 - y1) * (x - x1) / (x2 - x1)
-            return points[-1][1]
-
-        guide_x = px(x_data)
-        canvas.create_line(guide_x, plot["top"], guide_x, plot["bottom"],
-                           fill="#aeaeb2", dash=(3, 3))
-        lines = []
-        if chart.get("x_unit") == "years":
-            lines.append(f"Year {x_data:.1f}")
-        for series in chart["series"]:
-            y = interp(series["points"], x_data)
-            color = self._chart_color(series["color"])
-            canvas.create_oval(guide_x - 4, py(y) - 4, guide_x + 4, py(y) + 4,
-                               fill=color, outline="white", width=1.5)
-            name = series.get("label") or "Value"
-            lines.append(f"{name}:  {self._chart_value(chart, y)}")
-        # tooltip box, flipped to the left of the guide when near the right edge
-        box_w = max(len(line) for line in lines) * 7.4 + 18
-        box_h = len(lines) * 17 + 12
-        bx = guide_x + 12
-        if bx + box_w > right:
-            bx = guide_x - 12 - box_w
-        by = plot["top"] + 6
-        canvas.create_rectangle(bx, by, bx + box_w, by + box_h, fill="#1c1c1e",
-                                outline="#48484a")
-        for i, line in enumerate(lines):
-            canvas.create_text(bx + 9, by + 8 + i * 17, text=line, fill=TEXT,
-                               font=("Segoe UI", 9, "bold" if i == 0 else "normal"),
-                               anchor="nw")
 
     def _table_texts(self, values):
         category = self.category
@@ -722,6 +557,165 @@ class ConverterApp(tk.Tk):
             self._apply_table_visibility(self.state() == "zoomed")
         except tk.TclError:
             pass
+
+    # --- chart drawing (matplotlib) --------------------------------------------
+
+    def _mpl_ensure(self):
+        if self._mpl_canvas is not None or not MPL_OK:
+            return
+        self._mpl_fig = Figure(facecolor=PANEL)
+        self._mpl_canvas = FigureCanvasTkAgg(self._mpl_fig, master=self.chart_frame)
+        self._mpl_canvas.get_tk_widget().pack(fill="both", expand=True)
+        self._mpl_canvas.mpl_connect("motion_notify_event", self._on_mpl_motion)
+        self._mpl_canvas.mpl_connect("figure_leave_event",
+                                     lambda _e: self._clear_hover())
+
+    def _draw_chart(self):
+        if not MPL_OK or self.chart_frame.winfo_manager() != "pack":
+            return
+        chart = self._current_chart
+        if chart is None:
+            return
+        self._mpl_ensure()
+        if self._mpl_canvas is None:
+            return
+        width = max(self.chart_frame.winfo_width(), 240)
+        self._chart_drawn_size = (width, self.chart_frame.winfo_height())
+        self._mpl_fig.set_size_inches(width / 100, 2.16, forward=True)
+        self._mpl_fig.clf()
+        self._hover_artists = []
+        self._mpl_line_data = None
+        if chart["type"] == "gauge":
+            self._mpl_gauge(chart)
+        elif chart["type"] == "bars":
+            self._mpl_bars(chart)
+        elif chart["type"] == "line":
+            self._mpl_line(chart)
+        self._mpl_canvas.draw_idle()
+
+    def _mpl_style_ax(self, ax):
+        ax.set_facecolor(PANEL)
+        for spine in ax.spines.values():
+            spine.set_visible(False)
+        ax.tick_params(colors=SECONDARY, labelsize=9, length=0)
+
+    def _mpl_gauge(self, chart):
+        ax = self._mpl_fig.add_axes([0.03, 0.30, 0.94, 0.52])
+        ax.set_facecolor(PANEL)
+        ax.axis("off")
+        lo, hi = chart["min"], chart["max"]
+        start = lo
+        for to, color, label in chart["segments"]:
+            ax.barh([0], [to - start], left=[start], height=0.52, color=color)
+            ax.text(to, -0.52, f"{to:g}", ha="center", va="top",
+                    color=SECONDARY, fontsize=9)
+            if (to - start) / (hi - lo) > 0.13:
+                ax.text((start + to) / 2, -0.85, label, ha="center", va="top",
+                        color=SECONDARY, fontsize=9)
+            start = to
+        value = min(max(chart["value"], lo), hi)
+        ax.plot([value], [0], marker="x", color="white", markersize=15,
+                markeredgewidth=3, clip_on=False, zorder=5)
+        ax.annotate(f"{value:.1f}", (value, 0.30), ha="center", va="bottom",
+                    color=TEXT, fontsize=13, fontweight="bold")
+        ax.text(lo, -1.25, "✕ = your result", color=FAINT, fontsize=8.5)
+        ax.set_xlim(lo, hi)
+        ax.set_ylim(-1.45, 0.85)
+
+    def _mpl_bars(self, chart):
+        ax = self._mpl_fig.add_axes([0.06, 0.17, 0.91, 0.68])
+        self._mpl_style_ax(ax)
+        names = [item[0] for item in chart["items"]]
+        values = [item[1] for item in chart["items"]]
+        colors = [self._chart_color(item[2]) for item in chart["items"]]
+        bars = ax.bar(names, values, color=colors, width=0.58)
+        ax.bar_label(bars, labels=[self._chart_value(chart, v) for v in values],
+                     color=TEXT, fontsize=10, fontweight="bold", padding=3)
+        ax.grid(axis="y", color="#3a3a3c", linewidth=0.7)
+        ax.set_axisbelow(True)
+        ax.set_ylim(0, max(values) * 1.22)
+        ax.tick_params(axis="x", colors=SECONDARY, labelsize=9.5)
+
+    def _mpl_line(self, chart):
+        ax = self._mpl_fig.add_axes([0.075, 0.13, 0.90, 0.80])
+        self._mpl_style_ax(ax)
+        self._mpl_line_data = {"chart": chart, "ax": ax}
+        for idx, series in enumerate(chart["series"]):
+            xs = [p[0] for p in series["points"]]
+            ys = [p[1] for p in series["points"]]
+            color = self._chart_color(series["color"])
+            ax.plot(xs, ys, color=color, linewidth=2.4,
+                    label=series.get("label") or None)
+            if idx == 0:
+                ax.fill_between(xs, ys, color=color, alpha=0.16)
+            ax.plot([xs[-1]], [ys[-1]], marker="o", color=color, markersize=5)
+        if chart.get("hline"):
+            hy, hlabel = chart["hline"]
+            ax.axhline(hy, color="#ff453a", linestyle=(0, (5, 4)), linewidth=1.4)
+            ax.text(0.99, hy, f" {hlabel}", transform=ax.get_yaxis_transform(),
+                    color="#ff453a", fontsize=9, ha="right", va="bottom")
+        ax.grid(color="#3a3a3c", linewidth=0.7)
+        ax.set_axisbelow(True)
+        ax.yaxis.set_major_formatter(
+            FuncFormatter(lambda v, _p: self._chart_value(chart, v)))
+        if chart.get("x_unit") == "years":
+            ax.set_xlabel("years", color=FAINT, fontsize=9)
+        if any(s.get("label") for s in chart["series"]):
+            legend = ax.legend(loc="upper left", frameon=False, fontsize=9)
+            for text in legend.get_texts():
+                text.set_color(TEXT)
+
+    def _clear_hover(self):
+        for artist in self._hover_artists:
+            try:
+                artist.remove()
+            except (ValueError, NotImplementedError):
+                pass
+        self._hover_artists = []
+        if self._mpl_canvas is not None:
+            self._mpl_canvas.draw_idle()
+
+    def _on_mpl_motion(self, event):
+        data = self._mpl_line_data
+        if data is None or event.inaxes is not data["ax"] or event.xdata is None:
+            return
+        chart, ax = data["chart"], data["ax"]
+        x = event.xdata
+        self._clear_hover()
+        artists = [ax.axvline(x, color="#aeaeb2", linestyle=(0, (3, 3)),
+                              linewidth=1)]
+        lines = []
+        if chart.get("x_unit") == "years":
+            lines.append(f"Year {x:.1f}")
+        for series in chart["series"]:
+            points = series["points"]
+            if x <= points[0][0]:
+                y = points[0][1]
+            elif x >= points[-1][0]:
+                y = points[-1][1]
+            else:
+                y = points[-1][1]
+                for (x1, y1), (x2, y2) in zip(points, points[1:]):
+                    if x1 <= x <= x2:
+                        y = y1 if x2 == x1 else y1 + (y2 - y1) * (x - x1) / (x2 - x1)
+                        break
+            color = self._chart_color(series["color"])
+            artists.append(ax.plot([x], [y], marker="o", color=color,
+                                   markersize=7, markeredgecolor="white",
+                                   markeredgewidth=1.4, zorder=6)[0])
+            name = series.get("label") or "Value"
+            lines.append(f"{name}:  {self._chart_value(chart, y)}")
+        x_lo, x_hi = ax.get_xlim()
+        ha = "left" if x < (x_lo + x_hi) / 2 else "right"
+        offset = 10 if ha == "left" else -10
+        artists.append(ax.annotate(
+            "\n".join(lines), (x, ax.get_ylim()[1]),
+            xytext=(offset, -8), textcoords="offset points", ha=ha, va="top",
+            color=TEXT, fontsize=9.5,
+            bbox={"boxstyle": "round,pad=0.45", "facecolor": "#1c1c1e",
+                  "edgecolor": "#48484a"}))
+        self._hover_artists = artists
+        self._mpl_canvas.draw_idle()
 
     # --- results --------------------------------------------------------------
 
