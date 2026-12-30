@@ -638,7 +638,7 @@ def _compound_chart(v):
             balance = principal * (1 + i) ** month + monthly * (((1 + i) ** month - 1) / i)
         balance_pts.append((month / 12, balance))
         contrib_pts.append((month / 12, principal + monthly * month))
-    return {"type": "line", "y_format": "money",
+    return {"type": "line", "y_format": "money", "x_unit": "years",
             "series": [{"points": balance_pts, "color": "accent", "label": "Balance"},
                        {"points": contrib_pts, "color": "#636366", "label": "You put in"}]}
 
@@ -661,7 +661,8 @@ def _savings_goal_chart(v):
         else:
             balance = current * (1 + i) ** month + monthly * (((1 + i) ** month - 1) / i)
         points.append((month / 12, balance))
-    return {"type": "line", "y_format": "money", "hline": (target, "Target"),
+    return {"type": "line", "y_format": "money", "x_unit": "years",
+            "hline": (target, "Target"),
             "series": [{"points": points, "color": "accent", "label": "Savings"}]}
 
 
