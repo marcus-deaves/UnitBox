@@ -1,4 +1,4 @@
-"""Converter — graphical version (CustomTkinter).
+"""UnitBox — graphical version (CustomTkinter).
 
 Run with pythonw (the .pyw extension) to open it without a console window.
 Dark, Apple-style interface with a category sidebar, live results, an
@@ -220,7 +220,7 @@ ENG_ABOUT = {
 class ConverterApp(ctk.CTk):
     def __init__(self):
         super().__init__()
-        self.title("Converter")
+        self.title("UnitBox")
         self.geometry("1080x720")
         self.minsize(980, 660)
         self.configure(fg_color=BG)
@@ -524,7 +524,7 @@ class ConverterApp(ctk.CTk):
         bar.pack(side="left", fill="y")
         bar.pack_propagate(False)
 
-        ctk.CTkLabel(bar, text="Converter", font=self.font_title,
+        ctk.CTkLabel(bar, text="UnitBox", font=self.font_title,
                      text_color=TEXT, anchor="w").pack(fill="x", padx=16,
                                                        pady=(16, 10))
         ctk.CTkButton(bar, text="⌕  Search or calculate…   Ctrl+K",
@@ -2949,10 +2949,10 @@ class _StubApp(tk.Tk):
 
     def __init__(self):
         super().__init__()
-        self.title("Converter")
+        self.title("UnitBox")
         self.geometry("520x220")
         self.configure(bg="#1c1c1e")
-        tk.Label(self, text="Converter needs one more package.",
+        tk.Label(self, text="UnitBox needs one more package.",
                  bg="#1c1c1e", fg="white", font=("Segoe UI", 14, "bold")).pack(
                      pady=(36, 8))
         tk.Label(self,

@@ -1,4 +1,4 @@
-# Weight Converter — Engineering, Body, Money, Date, Sport, Kitchen, Maths, Workshop & Dev
+# UnitBox — Engineering, Body, Money, Date, Sport, Kitchen, Maths, Workshop & Dev
 
 A converter and calculator app that started life in 2022 as metres/feet and
 kilograms/stone. A mode menu under the title switches between nine books:

@@ -1,4 +1,4 @@
-"""Unit Converter - console version (engineering edition).
+"""UnitBox - console version.
 
 Converts between units across ten categories (length, mass, pressure,
 power, torque, speed, volume, energy, force, angle) plus temperature and
