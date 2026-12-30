@@ -20,7 +20,9 @@ kilograms/stone. A mode menu under the title switches between nine books:
 - **Density** — kg/m³, g/cm³, g/mL, kg/L, lb/ft³, lb per US gallon
 - **Flow Rate** — L/s, L/min, m³/h, US gallons/min, cubic feet/min
 - **Frequency** — Hz, kHz, MHz, GHz, rpm
-- **Temperature** — °C, °F, kelvin
+- **Time** — nanoseconds to years
+- **Data Transfer Rate** — bps to Gbps, KB/s, MB/s, MiB/s
+- **Temperature** — °C, °F, kelvin (with an absolute-zero guard)
 - **Classic pairs** — metres ↔ feet/inches, kilograms ↔ stone/pounds
 
 **Body** — BMI, BMR, TDEE & calories, body fat (US Navy), ideal weight,
@@ -31,8 +33,11 @@ for offline use, optional custom rate, major-currency table), compound
 interest, savings goal, salary converter, percentage, tip & split,
 discount & VAT, loan payment, mortgage, VAT add/remove, unit price (with
 two-pack comparison), ROI, pay rise, CAGR, rule of 72, inflation, UK
-take-home pay (2025/26 tax, NI, pension, student loan), stamp duty,
-break-even, credit card payoff.
+take-home pay (2025/26 tax, NI, pension, student loan — with a
+where-it-goes chart), stamp duty, break-even, credit card payoff (with
+balance curve), mortgage overpayment, emergency fund, net worth.
+Mortgage, loan and compound interest have a year-by-year Schedule
+viewer, and any result can be snapshotted to compare against tweaks.
 
 **Date** — days between dates, add/subtract days (calendar or business
 days), age calculator, time zone converter. On Windows, install the
@@ -56,10 +61,14 @@ resistor, resistors in series/parallel, electricity cost, filament cost
 and filament length/spool for 3D prints, resistor colour codes (reader
 and finder, with a drawn resistor), square footage, paint calculator,
 concrete calculator, battery runtime, wire gauge (AWG), 3D print job
-cost, fuel economy.
+cost, fuel economy, E-steps calibration, RC filter cutoff, capacitor
+code reader, 555 timer, tile & flooring estimator, board feet.
 
-**Dev** — colour converter (hex / RGB / HSL), Unix timestamp converter,
-bitwise operations, character info (codepoint, UTF-8 bytes, HTML entity).
+**Dev** — colour converter (hex / RGB / HSL, with live swatch and WCAG
+contrast ratios), Unix timestamp converter, bitwise operations,
+character info (codepoint, UTF-8 bytes, HTML entity), CIDR/subnet
+calculator, Base64 & URL codec, cron expression explainer (with next
+run times), file transfer time, UUID/password generator, text hashes.
 
 The calculator selections were picked from Omni Calculator's health, finance,
 sports, food and maths catalogues (the ones relevant to training, weight
@@ -97,11 +106,19 @@ straight into a field of another calculator (BMI's weight into Macros,
 a salary into Take-Home Pay…).
 
 **Settings (sidebar)** — My Profile stores your weight, height, age and
-sex and prefills the Body calculators. Theme switches dark/light,
+sex and prefills the Body calculators. Theme switches dark/light/system,
 Units picks metric- or imperial-first defaults for Engineering, Start
 in chooses the mode the app opens in, and Ctrl+scroll zooms the
 interface. Wide windows (1400px+) lay calculator forms out in two
-columns.
+columns. Named Presets save a tool's exact inputs for one-click recall.
+
+**Details & formats** — the breakdown table and charts appear
+automatically on large windows; the Details control (Ctrl+D) forces
+them on or off at any size. The Format control cycles the readout
+between fixed decimals, scientific notation and SI engineering prefixes
+(1.235 M, 450 µ). Breakdown rows are click-to-copy, invalid inputs get
+a red border, charts save as 300-dpi PNGs, and history exports to CSV.
+Shortcuts: F1 lists them all.
 
 All unit factors use the exact international definitions (1 inch = 0.0254 m,
 1 pound = 0.45359237 kg, 1 stone = 14 lb, 1 mile = 1609.344 m).

@@ -124,6 +124,26 @@ UNITS = {
         "gigahertz": 1000000000.0,
         "revolutions per minute": 0.016666666666666666,
     },
+    "Time": {  # base: seconds
+        "nanoseconds": 1e-9,
+        "microseconds": 1e-6,
+        "milliseconds": 0.001,
+        "seconds": 1.0,
+        "minutes": 60.0,
+        "hours": 3600.0,
+        "days": 86400.0,
+        "weeks": 604800.0,
+        "years (365.25 d)": 31557600.0,
+    },
+    "Data Transfer Rate": {  # base: bits per second
+        "bits per second": 1.0,
+        "kilobits per second": 1000.0,
+        "megabits per second": 1000000.0,
+        "gigabits per second": 1000000000.0,
+        "kilobytes per second": 8000.0,
+        "megabytes per second": 8000000.0,
+        "mebibytes per second": 8388608.0,
+    },
 }
 
 TEMPERATURE_UNITS = ["celsius", "fahrenheit", "kelvin"]

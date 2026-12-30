@@ -86,14 +86,18 @@ CONTROL = "#3a3a3c"
 TEXT = "#ffffff"
 SECONDARY = "#aeaeb2"
 FAINT = "#7a7a7e"
+HOVER = "#48484a"
+GRID = "#3a3a3c"
 
 PALETTES = {
     "dark": {"BG": "#1c1c1e", "SIDEBAR": "#141415", "PANEL": "#2c2c2e",
              "CONTROL": "#3a3a3c", "TEXT": "#ffffff",
-             "SECONDARY": "#aeaeb2", "FAINT": "#7a7a7e"},
+             "SECONDARY": "#aeaeb2", "FAINT": "#7a7a7e",
+             "HOVER": "#48484a", "GRID": "#3a3a3c"},
     "light": {"BG": "#f2f2f7", "SIDEBAR": "#e9e9ee", "PANEL": "#ffffff",
               "CONTROL": "#e2e2e8", "TEXT": "#1c1c1e",
-              "SECONDARY": "#48484a", "FAINT": "#8a8a8e"},
+              "SECONDARY": "#48484a", "FAINT": "#8a8a8e",
+              "HOVER": "#cfcfd8", "GRID": "#d8d8de"},
 }
 
 # Engineering defaults when the user prefers imperial first:
@@ -157,6 +161,7 @@ THEMES = {
 }
 
 STATE_PATH = Path(__file__).with_name("converter_state.json")
+FALLBACK_STATE_PATH = Path.home() / ".converter" / "converter_state.json"
 
 
 class _FormulaDict(dict):
@@ -167,6 +172,24 @@ class _FormulaDict(dict):
         return "—"
 CURRENCIES = ["GBP", "USD", "EUR", "JPY", "AUD", "CAD", "CHF", "CNY", "INR",
               "NZD", "SEK", "NOK", "DKK", "PLN", "HKD", "SGD"]
+
+CURRENCY_NAMES = {
+    "GBP": "British Pound", "USD": "US Dollar", "EUR": "Euro",
+    "JPY": "Japanese Yen", "AUD": "Australian Dollar",
+    "CAD": "Canadian Dollar", "CHF": "Swiss Franc",
+    "CNY": "Chinese Yuan", "INR": "Indian Rupee",
+    "NZD": "New Zealand Dollar", "SEK": "Swedish Krona",
+    "NOK": "Norwegian Krone", "DKK": "Danish Krone",
+    "PLN": "Polish Zloty", "HKD": "Hong Kong Dollar",
+    "SGD": "Singapore Dollar", "KRW": "South Korean Won",
+    "MXN": "Mexican Peso", "BRL": "Brazilian Real",
+    "ZAR": "South African Rand", "TRY": "Turkish Lira",
+    "AED": "UAE Dirham", "THB": "Thai Baht", "IDR": "Indonesian Rupiah",
+    "MYR": "Malaysian Ringgit", "PHP": "Philippine Peso",
+    "CZK": "Czech Koruna", "HUF": "Hungarian Forint",
+    "ISK": "Icelandic Krona", "ILS": "Israeli Shekel",
+    "RUB": "Russian Ruble", "UAH": "Ukrainian Hryvnia",
+}
 
 # One-line summary per engineering category, shown under the panel
 ENG_ABOUT = {
@@ -185,6 +208,9 @@ ENG_ABOUT = {
     "Density": "How heavy a volume is — water is 1,000 kg/m³, or 1 g/cm³.",
     "Flow Rate": "Pumps, taps and ventilation — litres per second to CFM.",
     "Frequency": "Hertz to gigahertz, plus revolutions per minute.",
+    "Time": "Nanoseconds to years — timing, durations and delays.",
+    "Data Transfer Rate": "Bits vs bytes per second, decimal and binary — "
+                          "why your 100 Mbps line downloads at 12.5 MB/s.",
     "Temperature": "Celsius, Fahrenheit and kelvin — offset scales, handled exactly.",
     PAIR_CATEGORY: "The two classic pairs: metres as feet and inches, "
                    "kilograms as stone and pounds.",
@@ -236,6 +262,7 @@ class ConverterApp(ctk.CTk):
                 self.category = self.selection
         self.accent, self.accent_press = THEMES[self.mode]
         self.places = 4
+        self.fmt_mode = self._state.get("fmt_mode", "fixed")
         self.entries = []
         self.calc_widgets = []
         self.pair_widgets = []
@@ -273,6 +300,45 @@ class ConverterApp(ctk.CTk):
         self.bind_all("<Control-MouseWheel>", self._on_ctrl_wheel)
         self.bind_all("<Alt-s>", lambda _e: self._swap_shortcut())
         self.bind_all("<Alt-S>", lambda _e: self._swap_shortcut())
+        for index in range(len(MODES)):
+            self.bind_all(f"<Control-Key-{index + 1}>",
+                          lambda _e, i=index: self._jump_mode(i))
+        self.bind_all("<Control-r>", lambda _e: self.reset_current())
+        self.bind_all("<Control-R>", lambda _e: self.reset_current())
+        self.bind_all("<Control-p>", lambda _e: self._toggle_pin())
+        self.bind_all("<Control-P>", lambda _e: self._toggle_pin())
+        self.bind_all("<Control-d>", lambda _e: self._cycle_details())
+        self.bind_all("<Control-D>", lambda _e: self._cycle_details())
+        self.bind_all("<F1>", lambda _e: self._open_shortcuts())
+
+    def _jump_mode(self, index):
+        self.mode_var.set(MODES[index])
+        self.switch_mode()
+
+    def _open_shortcuts(self):
+        win = ctk.CTkToplevel(self, fg_color=BG)
+        win.title("Keyboard shortcuts")
+        win.geometry("400x430")
+        win.transient(self)
+        lines = [
+            ("Ctrl+K", "Quick bar — search & instant answers"),
+            ("Ctrl+H", "History"),
+            ("Ctrl+1…9", "Jump to a mode"),
+            ("Ctrl+D", "Details (breakdown & charts): auto/on/off"),
+            ("Ctrl+R", "Reset the current tool"),
+            ("Ctrl+P", "Pin / unpin the current tool"),
+            ("Alt+S", "Swap units or currencies"),
+            ("Ctrl+scroll", "Zoom the interface"),
+            ("F1", "This list"),
+        ]
+        for keys, what in lines:
+            row = ctk.CTkFrame(win, fg_color="transparent")
+            row.pack(fill="x", padx=16, pady=3)
+            ctk.CTkLabel(row, text=keys, font=self.font_label,
+                         text_color=TEXT, anchor="w", width=110).pack(
+                             side="left")
+            ctk.CTkLabel(row, text=what, font=self.font_note,
+                         text_color=SECONDARY, anchor="w").pack(side="left")
         self.bind_all("<Control-k>", lambda _e: self._open_quick())
         self.bind_all("<Control-K>", lambda _e: self._open_quick())
         self.bind_all("<Control-h>", lambda _e: self._open_history())
@@ -280,15 +346,21 @@ class ConverterApp(ctk.CTk):
         self.protocol("WM_DELETE_WINDOW", self._on_close)
         self.build_panel()
         self.update_result()
+        # refresh stale currency rates in the background on launch
+        if not self.rates_cache or \
+                time.time() - self.rates_cache.get("fetched", 0) > 24 * 3600:
+            self._fetch_rates()
 
     # --- persisted state --------------------------------------------------------
 
     @staticmethod
     def _load_state():
-        try:
-            return json.loads(STATE_PATH.read_text(encoding="utf-8"))
-        except Exception:
-            return {}
+        for path in (STATE_PATH, FALLBACK_STATE_PATH):
+            try:
+                return json.loads(path.read_text(encoding="utf-8"))
+            except Exception:
+                continue
+        return {}
 
     def _save_state(self):
         self._state.update({
@@ -302,7 +374,15 @@ class ConverterApp(ctk.CTk):
         try:
             STATE_PATH.write_text(json.dumps(self._state), encoding="utf-8")
         except Exception:
-            pass
+            # the app folder may be read-only (Program Files, a bundle):
+            # fall back to a per-user state file instead of losing state
+            try:
+                FALLBACK_STATE_PATH.parent.mkdir(parents=True,
+                                                 exist_ok=True)
+                FALLBACK_STATE_PATH.write_text(json.dumps(self._state),
+                                               encoding="utf-8")
+            except Exception:
+                pass
 
     def _on_close(self):
         # flush a pending debounced persist, or the last <900 ms of edits
@@ -450,14 +530,14 @@ class ConverterApp(ctk.CTk):
         ctk.CTkButton(bar, text="⌕  Search or calculate…   Ctrl+K",
                       font=self.font_label, anchor="w", height=36,
                       corner_radius=9, fg_color=CONTROL,
-                      hover_color="#48484a", text_color=SECONDARY,
+                      hover_color=HOVER, text_color=SECONDARY,
                       command=self._open_quick).pack(fill="x", padx=16,
                                                      pady=(0, 10))
         menu = ctk.CTkOptionMenu(
             bar, values=MODES, variable=self.mode_var,
             command=lambda _v: self.switch_mode(), width=232, height=36,
             corner_radius=9, fg_color=CONTROL, button_color=CONTROL,
-            button_hover_color="#48484a", text_color=TEXT,
+            button_hover_color=HOVER, text_color=TEXT,
             dropdown_fg_color=PANEL, dropdown_text_color=TEXT,
             dropdown_hover_color=CONTROL, font=self.font_label)
         menu.pack(padx=16, anchor="w")
@@ -476,7 +556,7 @@ class ConverterApp(ctk.CTk):
         self.rows_frame = ctk.CTkScrollableFrame(
             bar, fg_color="transparent", width=232,
             scrollbar_button_color=CONTROL,
-            scrollbar_button_hover_color="#48484a")
+            scrollbar_button_hover_color=HOVER)
         self.rows_frame.pack(fill="both", expand=True, padx=8)
         self.rows = []
         self.build_rows()
@@ -490,13 +570,14 @@ class ConverterApp(ctk.CTk):
             button = ctk.CTkButton(
                 settings, text=text, font=self.font_note, anchor="w",
                 height=28, corner_radius=8, fg_color=CONTROL,
-                hover_color="#48484a", text_color=SECONDARY,
+                hover_color=HOVER, text_color=SECONDARY,
                 command=command)
             button.pack(fill="x", pady=1)
             return button
 
         self.profile_button = setting_button("My Profile…",
                                              self._open_profile)
+        setting_button("Presets…", self._open_presets)
         self.theme_button = setting_button("", self._toggle_theme)
         self.units_button = setting_button("", self._cycle_units)
         self.start_button = setting_button("", self._cycle_startup)
@@ -659,14 +740,32 @@ class ConverterApp(ctk.CTk):
                 text="Charts need matplotlib.\n"
                      "Install it with:  py -m pip install matplotlib")
 
+        # compare strip: shows a snapshot delta for the current tool
+        self.compare_label = ctk.CTkLabel(
+            main, text="", font=self.font_note, text_color=SECONDARY,
+            anchor="w", cursor="hand2")
+        self.compare_label.bind("<Button-1>",
+                                lambda _e: self._clear_compare())
+
         # controls bar (packed last so it stays at the bottom)
         self.controls = ctk.CTkFrame(main, fg_color="transparent")
         self.controls.pack(side="bottom", fill="x", pady=(12, 0))
+        # a second, quieter row above the main controls
+        self.controls2 = ctk.CTkFrame(main, fg_color="transparent")
+        self.controls2.pack(side="bottom", fill="x", pady=(10, 0))
+        for text, command in (("Snapshot", self._take_snapshot),
+                              ("Schedule", self._open_schedule),
+                              ("Save Chart", self._save_chart_dialog)):
+            ctk.CTkButton(self.controls2, text=text, width=104, height=30,
+                          corner_radius=8, fg_color=CONTROL,
+                          hover_color=HOVER, text_color=SECONDARY,
+                          font=self.font_note,
+                          command=command).pack(side="left", padx=(0, 8))
         ctk.CTkLabel(self.controls, text="Decimal places",
                      font=self.font_label, text_color=SECONDARY).pack(side="left")
         ctk.CTkButton(self.controls, text="−", width=34, height=32,
                       corner_radius=8, fg_color=CONTROL,
-                      hover_color="#48484a", text_color=TEXT,
+                      hover_color=HOVER, text_color=TEXT,
                       font=self.font_label,
                       command=lambda: self.change_places(-1)).pack(
                           side="left", padx=(10, 6))
@@ -676,10 +775,23 @@ class ConverterApp(ctk.CTk):
         self.places_label.pack(side="left")
         ctk.CTkButton(self.controls, text="+", width=34, height=32,
                       corner_radius=8, fg_color=CONTROL,
-                      hover_color="#48484a", text_color=TEXT,
+                      hover_color=HOVER, text_color=TEXT,
                       font=self.font_label,
                       command=lambda: self.change_places(1)).pack(
                           side="left", padx=(6, 0))
+        self.format_button = ctk.CTkButton(
+            self.controls, text=f"Format: {self.fmt_mode.capitalize()}",
+            width=118, height=32, corner_radius=8, fg_color=CONTROL,
+            hover_color=HOVER, text_color=TEXT, font=self.font_label,
+            command=self._cycle_format)
+        self.format_button.pack(side="left", padx=(14, 0))
+        self.details_button = ctk.CTkButton(
+            self.controls,
+            text=f"Details: {self._state.get('details', 'auto').capitalize()}",
+            width=110, height=32, corner_radius=8, fg_color=CONTROL,
+            hover_color=HOVER, text_color=TEXT, font=self.font_label,
+            command=self._cycle_details)
+        self.details_button.pack(side="left", padx=(8, 0))
         self.copy_button = ctk.CTkButton(
             self.controls, text="Copy Result", width=118, height=34,
             corner_radius=9, fg_color=self.accent,
@@ -688,27 +800,27 @@ class ConverterApp(ctk.CTk):
         self.copy_button.pack(side="right")
         self.copy_all_button = ctk.CTkButton(
             self.controls, text="Copy All", width=92, height=34,
-            corner_radius=9, fg_color=CONTROL, hover_color="#48484a",
+            corner_radius=9, fg_color=CONTROL, hover_color=HOVER,
             text_color=TEXT, font=self.font_label, command=self.copy_all)
         self.copy_all_button.pack(side="right", padx=(0, 8))
         ctk.CTkButton(
             self.controls, text="Reset", width=70, height=34,
-            corner_radius=9, fg_color=CONTROL, hover_color="#48484a",
+            corner_radius=9, fg_color=CONTROL, hover_color=HOVER,
             text_color=TEXT, font=self.font_label,
             command=self.reset_current).pack(side="right", padx=(0, 8))
         ctk.CTkButton(
             self.controls, text="Chain →", width=84, height=34,
-            corner_radius=9, fg_color=CONTROL, hover_color="#48484a",
+            corner_radius=9, fg_color=CONTROL, hover_color=HOVER,
             text_color=TEXT, font=self.font_label,
             command=self._open_chain).pack(side="right", padx=(0, 8))
         self.pin_button = ctk.CTkButton(
             self.controls, text="☆ Pin", width=84, height=34,
-            corner_radius=9, fg_color=CONTROL, hover_color="#48484a",
+            corner_radius=9, fg_color=CONTROL, hover_color=HOVER,
             text_color=TEXT, font=self.font_label, command=self._toggle_pin)
         self.pin_button.pack(side="right", padx=(0, 8))
         ctk.CTkButton(
             self.controls, text="History", width=84, height=34,
-            corner_radius=9, fg_color=CONTROL, hover_color="#48484a",
+            corner_radius=9, fg_color=CONTROL, hover_color=HOVER,
             text_color=TEXT, font=self.font_label,
             command=self._open_history).pack(side="right", padx=(0, 8))
 
@@ -747,7 +859,7 @@ class ConverterApp(ctk.CTk):
             parent, values=list(options), variable=variable,
             command=command or (lambda _v: self.update_result()), height=38,
             corner_radius=9, fg_color=CONTROL, button_color=CONTROL,
-            button_hover_color="#48484a", text_color=TEXT,
+            button_hover_color=HOVER, text_color=TEXT,
             dropdown_fg_color=PANEL, dropdown_text_color=TEXT,
             dropdown_hover_color=CONTROL, font=self.font_label)
         menu.grid(row=row, column=colbase + 1, sticky="ew",
@@ -836,9 +948,21 @@ class ConverterApp(ctk.CTk):
             ctk.CTkLabel(row, text=name, font=self.font_label,
                          text_color=SECONDARY, anchor="w").pack(side="left")
             value = ctk.CTkLabel(row, text="—", font=self.font_label,
-                                 text_color=TEXT, anchor="e")
+                                 text_color=TEXT, anchor="e", cursor="hand2")
             value.pack(side="right")
+            value.bind("<Button-1>", lambda _e, lab=value:
+                       self._copy_table_value(lab))
             self.table_labels.append(value)
+
+    def _copy_table_value(self, label):
+        text = label.cget("text")
+        if not text or text == "—" or text == "Copied ✓":
+            return
+        self.clipboard_clear()
+        self.clipboard_append(text)
+        label.configure(text="Copied ✓")
+        self.after(900, lambda: label.configure(
+            text=text) if label.cget("text") == "Copied ✓" else None)
 
     def _table_names(self):
         category = self.category
@@ -894,7 +1018,7 @@ class ConverterApp(ctk.CTk):
                                        default_index=to_index)
         swap = ctk.CTkButton(self.panel, text="Swap ⇅", width=96, height=32,
                              corner_radius=8, fg_color=CONTROL,
-                             hover_color="#48484a", text_color=TEXT,
+                             hover_color=HOVER, text_color=TEXT,
                              font=self.font_label, command=self.swap_units)
         swap.grid(row=3, column=1, sticky="w", padx=(0, 16), pady=(2, 8))
 
@@ -1179,7 +1303,7 @@ class ConverterApp(ctk.CTk):
         ctk.CTkOptionMenu(
             win, values=["Male", "Female"], variable=sex_var, height=36,
             corner_radius=9, fg_color=CONTROL, button_color=CONTROL,
-            button_hover_color="#48484a", text_color=TEXT,
+            button_hover_color=HOVER, text_color=TEXT,
             dropdown_fg_color=PANEL, dropdown_text_color=TEXT,
             dropdown_hover_color=CONTROL, font=self.font_label).pack(
                 fill="x", padx=16, pady=4)
@@ -1234,6 +1358,78 @@ class ConverterApp(ctk.CTk):
                     widget.insert(0, f"{value:g}" if isinstance(
                         value, float) else str(value))
 
+    # --- named presets --------------------------------------------------------
+
+    def _open_presets(self):
+        presets = self._state.get("presets", {})
+        win = ctk.CTkToplevel(self, fg_color=BG)
+        win.title("Presets")
+        win.geometry("440x460")
+        win.transient(self)
+        ctk.CTkLabel(win, text="Saved input combinations — one click "
+                               "restores the tool exactly as you left it.",
+                     font=self.font_note, text_color=SECONDARY,
+                     wraplength=400, justify="left", anchor="w").pack(
+                         fill="x", padx=14, pady=(12, 8))
+        listing = tk.Listbox(win, bg=PANEL, fg=TEXT, bd=0,
+                             highlightthickness=0, font=("Segoe UI", 12),
+                             selectbackground=self.accent,
+                             selectforeground="white", activestyle="none")
+        listing.pack(fill="both", expand=True, padx=14)
+        names = sorted(presets)
+        for name in names:
+            preset = presets[name]
+            listing.insert("end", f"{name}   ·   {preset['item']}")
+        name_entry = ctk.CTkEntry(
+            win, font=self.font_entry, height=34, corner_radius=9,
+            fg_color=CONTROL, border_width=0, text_color=TEXT,
+            placeholder_text="Name for the current inputs…")
+        name_entry.pack(fill="x", padx=14, pady=(10, 6))
+
+        def apply(_event=None):
+            selection = listing.curselection()
+            if not selection:
+                return
+            preset = presets[names[selection[0]]]
+            win.destroy()
+            self._jump_to(preset["mode"], preset["item"])
+            self._apply_snapshot(preset.get("inputs"))
+            self.update_result()
+
+        def save():
+            name = name_entry.get().strip()
+            if not name:
+                return
+            self._persist_now()
+            presets[name] = {"mode": self.mode, "item": self.selection,
+                             "inputs": self._snapshot_inputs()}
+            self._state["presets"] = presets
+            self._save_state()
+            win.destroy()
+            self._open_presets()
+
+        def delete():
+            selection = listing.curselection()
+            if not selection:
+                return
+            presets.pop(names[selection[0]], None)
+            self._state["presets"] = presets
+            self._save_state()
+            win.destroy()
+            self._open_presets()
+
+        row = ctk.CTkFrame(win, fg_color="transparent")
+        row.pack(fill="x", padx=14, pady=(0, 12))
+        for text, command in (("Apply", apply), ("Save current", save),
+                              ("Delete", delete)):
+            ctk.CTkButton(row, text=text, width=110, height=34,
+                          corner_radius=9, fg_color=CONTROL,
+                          hover_color=HOVER, text_color=TEXT,
+                          font=self.font_label,
+                          command=command).pack(side="left", padx=(0, 8))
+        listing.bind("<Double-Button-1>", apply)
+        win.bind("<Escape>", lambda _e: win.destroy())
+
     # --- chaining: send this result into another calculator -----------------
 
     def _open_chain(self):
@@ -1253,26 +1449,42 @@ class ConverterApp(ctk.CTk):
                         targets.append((mode, item, field["label"]))
         win = ctk.CTkToplevel(self, fg_color=BG)
         win.title("Use result in…")
-        win.geometry("520x400")
+        win.geometry("520x440")
         win.transient(self)
         ctk.CTkLabel(win, text=f"Send {value} into:",
                      font=self.font_label, text_color=TEXT,
                      anchor="w").pack(fill="x", padx=14, pady=(12, 6))
+        filter_entry = ctk.CTkEntry(
+            win, font=self.font_entry, height=34, corner_radius=9,
+            fg_color=CONTROL, border_width=0, text_color=TEXT,
+            placeholder_text="Filter targets…")
+        filter_entry.pack(fill="x", padx=14, pady=(0, 8))
         listing = tk.Listbox(win, bg=PANEL, fg=TEXT, bd=0,
                              highlightthickness=0, font=("Segoe UI", 12),
                              selectbackground=self.accent,
                              selectforeground="white", activestyle="none")
         listing.pack(fill="both", expand=True, padx=14, pady=(0, 14))
-        for mode, item, label in targets:
-            listing.insert("end", f"{item} · {label}   ({mode})")
-        if listing.size():
-            listing.selection_set(0)
+        shown = list(targets)
+
+        def render(*_args):
+            query = filter_entry.get().strip().lower()
+            shown.clear()
+            shown.extend(t for t in targets
+                         if query in f"{t[1]} {t[2]} {t[0]}".lower())
+            listing.delete(0, "end")
+            for mode, item, label in shown:
+                listing.insert("end", f"{item} · {label}   ({mode})")
+            if listing.size():
+                listing.selection_set(0)
+
+        filter_entry.bind("<KeyRelease>", render)
+        render()
 
         def activate(_event=None):
             selection = listing.curselection()
             if not selection:
                 return
-            mode, item, label = targets[selection[0]]
+            mode, item, label = shown[selection[0]]
             win.destroy()
             self._jump_to(mode, item)
             for field, widget in self.calc_widgets:
@@ -1284,8 +1496,9 @@ class ConverterApp(ctk.CTk):
 
         listing.bind("<Double-Button-1>", activate)
         listing.bind("<Return>", activate)
+        filter_entry.bind("<Return>", activate)
         win.bind("<Escape>", lambda _e: win.destroy())
-        listing.focus_set()
+        filter_entry.focus_set()
 
     def _on_resize(self, event):
         if event.widget is not self:
@@ -1303,14 +1516,10 @@ class ConverterApp(ctk.CTk):
             self._persist_now()
             self.build_panel()
             self.update_result()
-        try:
-            # maximised, or simply big enough (a large manually-resized
-            # window shouldn't need the Windows "zoomed" state)
-            self._apply_table_visibility(
-                self.state() == "zoomed" or
-                (event.width >= 1400 and event.height >= 950))
-        except tk.TclError:
-            pass
+        # breakdown + charts: automatic on big windows, but the Details
+        # setting can force them on or off at any size
+        self._apply_table_visibility(
+            self._details_visible(event.width, event.height))
 
     def _apply_table_visibility(self, visible):
         if visible != self._table_visible:
@@ -1379,6 +1588,10 @@ class ConverterApp(ctk.CTk):
             self._mpl_line(chart)
         elif chart["type"] == "resistor":
             self._mpl_resistor(chart)
+        elif chart["type"] == "swatch":
+            self._mpl_swatch(chart)
+        elif chart["type"] == "stack":
+            self._mpl_stack(chart)
         self._render_chart_image()
 
     def _render_chart_image(self):
@@ -1459,7 +1672,7 @@ class ConverterApp(ctk.CTk):
         bars = ax.bar(names, values, color=colors, width=0.58)
         ax.bar_label(bars, labels=[self._chart_value(chart, v) for v in values],
                      color=TEXT, fontsize=10, fontweight="bold", padding=3)
-        ax.grid(axis="y", color="#3a3a3c", linewidth=0.7)
+        ax.grid(axis="y", color=GRID, linewidth=0.7)
         ax.set_axisbelow(True)
         # all-negative or all-zero data must not invert/collapse the axis
         lo = min(0.0, min(values))
@@ -1495,6 +1708,53 @@ class ConverterApp(ctk.CTk):
             ax.text(x + 0.36, 0.28, name, ha="center", va="center",
                     color=TEXT, fontsize=9.5)
 
+    def _mpl_swatch(self, chart):
+        """Colour preview with WCAG contrast ratios for text on it."""
+        import matplotlib.patches as patches
+        ax = self._mpl_fig.add_axes([0.02, 0.05, 0.96, 0.90])
+        ax.set_xlim(0, 10)
+        ax.set_ylim(0, 3)
+        ax.axis("off")
+        r, g, b = (c / 255 for c in chart["rgb"])
+        ax.add_patch(patches.FancyBboxPatch(
+            (0.3, 0.5), 4.6, 2.0,
+            boxstyle="round,pad=0,rounding_size=0.3",
+            facecolor=(r, g, b), edgecolor=GRID, lw=1.0))
+        text_colour = "white" if chart["contrast_white"] > \
+            chart["contrast_black"] else "black"
+        ax.text(2.6, 1.5, chart["hex"], ha="center", va="center",
+                color=text_colour, fontsize=13, fontweight="bold")
+        white, black = chart["contrast_white"], chart["contrast_black"]
+
+        def grade(ratio):
+            return "AAA" if ratio >= 7 else "AA" if ratio >= 4.5 else \
+                "AA large" if ratio >= 3 else "fails AA"
+
+        ax.text(5.4, 1.95, f"White text on it:  {white:.2f}:1  ({grade(white)})",
+                color=TEXT, fontsize=11, va="center")
+        ax.text(5.4, 1.15, f"Black text on it:  {black:.2f}:1  ({grade(black)})",
+                color=TEXT, fontsize=11, va="center")
+
+    def _mpl_stack(self, chart):
+        """One horizontal stacked bar (e.g. where a salary goes)."""
+        ax = self._mpl_fig.add_axes([0.02, 0.10, 0.96, 0.82])
+        ax.axis("off")
+        total = sum(value for _label, value, _c in chart["segments"])
+        left = 0.0
+        for label, value, colour in chart["segments"]:
+            width = value / total * 10
+            ax.barh([1.5], [width], left=left, height=0.85,
+                    color=colour, edgecolor=PANEL, linewidth=1.2)
+            share = value / total * 100
+            if width > 0.55:
+                ax.text(left + width / 2, 1.5,
+                        f"{label}\n{chart['unit']}{value:,.0f} · {share:.0f}%",
+                        ha="center", va="center", color="white",
+                        fontsize=9.5)
+            left += width
+        ax.set_xlim(0, 10)
+        ax.set_ylim(0.8, 2.2)
+
     def _mpl_line(self, chart):
         ax = self._mpl_fig.add_axes([0.075, 0.13, 0.90, 0.80])
         self._mpl_style_ax(ax)
@@ -1513,7 +1773,7 @@ class ConverterApp(ctk.CTk):
             ax.axhline(hy, color="#ff453a", linestyle=(0, (5, 4)), linewidth=1.4)
             ax.text(0.99, hy, f" {hlabel}", transform=ax.get_yaxis_transform(),
                     color="#ff453a", fontsize=9, ha="right", va="bottom")
-        ax.grid(color="#3a3a3c", linewidth=0.7)
+        ax.grid(color=GRID, linewidth=0.7)
         ax.set_axisbelow(True)
         all_x = [p[0] for s in chart["series"] for p in s["points"]]
         all_y = [p[1] for s in chart["series"] for p in s["points"]]
@@ -1607,14 +1867,68 @@ class ConverterApp(ctk.CTk):
             box_x = line_x - 10 - width
         box_y = top + 4
         canvas.create_rectangle(box_x, box_y, box_x + width, box_y + height,
-                                fill="#1c1c1e", outline="#48484a", tags="hover")
+                                fill=BG, outline=HOVER, tags="hover")
         canvas.create_text(box_x + 8, box_y + 5, anchor="nw", text=text,
                            fill=TEXT, font=("Segoe UI", 9), tags="hover")
 
     # --- results ------------------------------------------------------------------
 
     def _fmt(self, value):
+        mode = getattr(self, "fmt_mode", "fixed")
+        if mode == "sci":
+            return f"{value:.{self.places}e}"
+        if mode == "si":
+            return self._fmt_si(value)
         return f"{value:.{self.places}f}"
+
+    def _fmt_si(self, value):
+        """Engineering notation: 1234567 -> '1.235 M', 0.00045 -> '450 µ'."""
+        import math
+        if value == 0:
+            return "0"
+        prefixes = {12: "T", 9: "G", 6: "M", 3: "k", 0: "",
+                    -3: "m", -6: "µ", -9: "n", -12: "p"}
+        exponent = int(math.floor(math.log10(abs(value)) / 3) * 3)
+        exponent = max(-12, min(12, exponent))
+        scaled = value / 10 ** exponent
+        text = f"{scaled:.{self.places}g}"
+        return f"{text} {prefixes[exponent]}" if prefixes[exponent] \
+            else text
+
+    def _cycle_format(self):
+        order = ["fixed", "sci", "si"]
+        current = getattr(self, "fmt_mode", "fixed")
+        self.fmt_mode = order[(order.index(current) + 1) % 3]
+        self._state["fmt_mode"] = self.fmt_mode
+        self._save_state()
+        self.format_button.configure(
+            text=f"Format: {self.fmt_mode.capitalize()}")
+        self.update_result()
+
+    def _cycle_details(self):
+        order = ["auto", "on", "off"]
+        current = self._state.get("details", "auto")
+        self._state["details"] = order[(order.index(current) + 1) % 3]
+        self._save_state()
+        self.details_button.configure(
+            text=f"Details: {self._state['details'].capitalize()}")
+        self._apply_details_pref()
+
+    def _details_visible(self, width, height):
+        pref = self._state.get("details", "auto")
+        if pref == "on":
+            return True
+        if pref == "off":
+            return False
+        try:
+            return self.state() == "zoomed" or \
+                (width >= 1400 and height >= 950)
+        except tk.TclError:
+            return False
+
+    def _apply_details_pref(self):
+        self._apply_table_visibility(self._details_visible(
+            self.winfo_width(), self.winfo_height()))
 
     def update_result(self):
         if self.mode == "Engineering":
@@ -1623,6 +1937,204 @@ class ConverterApp(ctk.CTk):
             self._update_currency()
         else:
             self._update_calc()
+        self._update_compare()
+
+    # --- snapshot compare ---------------------------------------------------
+
+    @staticmethod
+    def _readout_number(text):
+        match = re.search(r"-?[\d,]+(?:\.\d+)?", (text or "").replace("£", ""))
+        if not match:
+            return None
+        try:
+            return float(match.group(0).replace(",", ""))
+        except ValueError:
+            return None
+
+    def _take_snapshot(self):
+        text = self.readout.cget("text")
+        if not text or text == "—":
+            return
+        self._state["compare"] = {
+            "key": self._inputs_key(),
+            "summary": f"{text} {self.readout_unit_label.cget('text')}".strip(),
+            "value": self._readout_number(text),
+        }
+        self._save_state()
+        self._update_compare()
+
+    def _clear_compare(self):
+        self._state.pop("compare", None)
+        self._save_state()
+        self._update_compare()
+
+    def _update_compare(self):
+        compare = self._state.get("compare")
+        if not compare or compare.get("key") != self._inputs_key():
+            if self.compare_label.winfo_manager():
+                self.compare_label.pack_forget()
+            return
+        now = self._readout_number(self.readout.cget("text"))
+        delta = ""
+        if now is not None and compare.get("value") is not None:
+            diff = now - compare["value"]
+            if diff != 0:
+                delta = f" · Δ {diff:+,.4g} vs now"
+        self.compare_label.configure(
+            text=f"Snapshot: {compare['summary']}{delta}   (click to clear)")
+        if not self.compare_label.winfo_manager():
+            self.compare_label.pack(fill="x", pady=(8, 0),
+                                    before=self.controls2)
+
+    # --- chart PNG export -----------------------------------------------------
+
+    def _save_chart_dialog(self):
+        if self._mpl_fig is None or self._current_chart is None:
+            self.note_label.configure(
+                text="No chart to save for this one.")
+            return
+        from tkinter import filedialog
+        path = filedialog.asksaveasfilename(
+            title="Save chart as PNG", defaultextension=".png",
+            filetypes=[("PNG image", "*.png")],
+            initialfile=f"{self.selection.replace(' ', '_')}_chart.png")
+        if path:
+            self._save_chart_png(path)
+
+    def _save_chart_png(self, path):
+        if self._mpl_fig is None and self._current_chart is not None:
+            # chart exists but was never drawn (details hidden): render
+            # it offscreen just for the export
+            from matplotlib.figure import Figure
+            from matplotlib.backends.backend_agg import FigureCanvasAgg
+            fig = Figure(figsize=(8, 2.2), facecolor=PANEL)
+            FigureCanvasAgg(fig)
+            self._mpl_fig = fig
+            chart = self._current_chart
+            if chart["type"] == "gauge":
+                self._mpl_gauge(chart)
+            elif chart["type"] == "bars":
+                self._mpl_bars(chart)
+            elif chart["type"] == "line":
+                self._mpl_line(chart)
+            elif chart["type"] == "resistor":
+                self._mpl_resistor(chart)
+            elif chart["type"] == "swatch":
+                self._mpl_swatch(chart)
+            elif chart["type"] == "stack":
+                self._mpl_stack(chart)
+            fig.savefig(path, dpi=300, facecolor=fig.get_facecolor())
+            self._mpl_fig = None
+        else:
+            self._mpl_fig.savefig(path, dpi=300,
+                                    facecolor=self._mpl_fig.get_facecolor())
+        self.note_label.configure(text=f"Chart saved to {path}")
+
+    # --- amortisation / growth schedule ---------------------------------------
+
+    def _current_values(self):
+        values = {}
+        for field, widget in self.calc_widgets:
+            if field["type"] == "choice":
+                values[field["label"]] = widget.get()
+            elif field["type"] in ("text", "area"):
+                values[field["label"]] = widget.get().strip() \
+                    if field["type"] == "text" else \
+                    widget.get("1.0", "end-1c").strip()
+            elif field["type"] == "date":
+                try:
+                    values[field["label"]] = date.fromisoformat(
+                        widget.get().strip())
+                except ValueError:
+                    values[field["label"]] = None
+            else:
+                values[field["label"]] = self._num_or_expr(widget.get())
+        return values
+
+    def _schedule_rows(self):
+        """Year-by-year rows for Mortgage / Loan Payment / Compound."""
+        item = self.selection
+        v = self._current_values()
+        if item in ("Mortgage", "Loan Payment"):
+            if item == "Mortgage":
+                price, deposit = v.get("Price (£)"), v.get("Deposit (£)")
+                rate, years = v.get("Annual rate (%)"), v.get("Years")
+                if None in (price, deposit, rate, years):
+                    return None
+                balance = price - deposit
+            else:
+                balance = v.get("Loan amount (£)")
+                rate, years = v.get("Annual rate (%)"), v.get("Years")
+                if None in (balance, rate, years):
+                    return None
+            months = int(years * 12)
+            if months <= 0 or balance <= 0:
+                return None
+            i = rate / 100 / 12
+            payment = balance / months if i == 0 else \
+                balance * i / (1 - (1 + i) ** -months)
+            rows = []
+            for year in range(1, int(years) + 1):
+                start, interest = balance, 0.0
+                for _ in range(12):
+                    month_interest = balance * i
+                    interest += month_interest
+                    balance -= payment - month_interest
+                    if balance <= 0:
+                        balance = 0.0
+                        break
+                rows.append((year, start, interest,
+                             (start - balance) , balance))
+                if balance <= 0:
+                    break
+            return ("Year", "Start", "Interest", "Principal", "Balance"), rows
+        if item == "Compound Interest":
+            principal = v.get("Starting amount (£)")
+            monthly = v.get("Monthly contribution (£)") or 0
+            rate, years = v.get("Annual return (%)"), v.get("Years")
+            if None in (principal, rate, years):
+                return None
+            balance = principal
+            rows = []
+            for year in range(1, int(years) + 1):
+                start = balance
+                balance = balance * (1 + rate / 100) + monthly * 12
+                rows.append((year, start, balance - start - monthly * 12,
+                             monthly * 12, balance))
+            return ("Year", "Start", "Growth", "Added", "Balance"), rows
+        return None
+
+    def _open_schedule(self):
+        built = self._schedule_rows()
+        if built is None:
+            self.note_label.configure(
+                text="Schedules are available for Mortgage, Loan Payment "
+                     "and Compound Interest — with valid inputs.")
+            return
+        header, rows = built
+        win = ctk.CTkToplevel(self, fg_color=BG)
+        win.title(f"{self.selection} — schedule")
+        win.geometry("560x440")
+        win.transient(self)
+        box = ctk.CTkTextbox(win, font=("Consolas", 12), fg_color=PANEL,
+                             text_color=TEXT, corner_radius=10)
+        box.pack(fill="both", expand=True, padx=12, pady=12)
+        lines = [f"{header[0]:<6}{header[1]:>13}{header[2]:>13}"
+                 f"{header[3]:>13}{header[4]:>13}", "─" * 58]
+        for row in rows:
+            lines.append(f"{row[0]:<6}{row[1]:>13,.2f}{row[2]:>13,.2f}"
+                         f"{row[3]:>13,.2f}{row[4]:>13,.2f}")
+        box.insert("1.0", "\n".join(lines))
+        box.configure(state="disabled")
+
+        def copy_all():
+            self.clipboard_clear()
+            self.clipboard_append("\n".join(lines))
+
+        ctk.CTkButton(win, text="Copy table", width=120, height=34,
+                      corner_radius=9, fg_color=CONTROL, hover_color=HOVER,
+                      text_color=TEXT, font=self.font_label,
+                      command=copy_all).pack(pady=(0, 12))
 
     def _num_or_expr(self, raw):
         """Parse a number — or a small expression like 150*1.2 or 500/2,
@@ -1645,6 +2157,10 @@ class ConverterApp(ctk.CTk):
 
     def _update_engineering(self):
         values = [self._num_or_expr(entry.get()) for entry in self.entries]
+        for entry, value in zip(self.entries, values):
+            bad = value is None and entry.get().strip() != ""
+            entry.configure(border_width=1 if bad else 0,
+                            border_color="#ff453a" if bad else CONTROL)
         if not values or any(v is None for v in values):
             self.readout.configure(text="—")
             self.readout_unit_label.configure(text="")
@@ -1741,6 +2257,14 @@ class ConverterApp(ctk.CTk):
                     values[field["label"]] = self._num_or_expr(raw)
                     if values[field["label"]] is None:
                         valid = False
+                # subtle red border on a field holding unusable input
+                # (empty required fields just show —, as before)
+                if isinstance(widget, ctk.CTkEntry):
+                    bad = values[field["label"]] is None and \
+                        raw.strip() != ""
+                    widget.configure(
+                        border_width=1 if bad else 0,
+                        border_color="#ff453a" if bad else CONTROL)
         result = spec["compute"](values, self._fmt) if valid else None
         if result is None:
             self.readout.configure(text="—")
@@ -1823,10 +2347,13 @@ class ConverterApp(ctk.CTk):
         self.update_result()
 
     def _filter_currencies(self, *_args):
-        query = self.cur_filter.get().strip().upper()
+        query = self.cur_filter.get().strip()
         options = self._currency_options()
         if query:
-            options = [code for code in options if query in code] or options
+            options = [code for code in options
+                       if query.upper() in code or
+                       query.lower() in
+                       CURRENCY_NAMES.get(code, "").lower()] or options
         for label in ("From", "To"):
             menu = self._picker_menus.get(label)
             if menu is not None:
@@ -1860,13 +2387,13 @@ class ConverterApp(ctk.CTk):
         row.grid(row=5, column=1, sticky="w", padx=(0, 16), pady=(2, 8))
         ctk.CTkButton(row, text="Refresh rates", width=120, height=32,
                       corner_radius=8, fg_color=CONTROL,
-                      hover_color="#48484a", text_color=TEXT,
+                      hover_color=HOVER, text_color=TEXT,
                       font=self.font_label,
                       command=lambda: self._fetch_rates(manual=True)).pack(
                           side="left")
         ctk.CTkButton(row, text="Swap ⇅", width=92, height=32,
                       corner_radius=8, fg_color=CONTROL,
-                      hover_color="#48484a", text_color=TEXT,
+                      hover_color=HOVER, text_color=TEXT,
                       font=self.font_label,
                       command=self._swap_currencies).pack(
                           side="left", padx=(8, 0))
@@ -1950,10 +2477,19 @@ class ConverterApp(ctk.CTk):
         result = amount * rate
         self.readout.configure(text=f"{result:,.{self.places}f}")
         self.readout_unit_label.configure(text=target)
-        origin = "your custom rate" if custom is not None else \
-            f"rates as of {datetime.fromtimestamp(self.rates_cache['fetched']).strftime('%d %b %H:%M')}"
-        self.note_label.configure(
-            text=f"1 {source} = {rate:,.6g} {target} · {origin}")
+        if custom is not None:
+            origin = "your custom rate"
+        else:
+            fetched = self.rates_cache["fetched"]
+            origin = f"rates as of {datetime.fromtimestamp(fetched).strftime('%d %b %H:%M')}"
+            if time.time() - fetched > 24 * 3600:
+                origin += " · stale (over 24h old) — hit Refresh rates"
+        source_name = CURRENCY_NAMES.get(source, "")
+        target_name = CURRENCY_NAMES.get(target, "")
+        label = f"1 {source} = {rate:,.6g} {target}"
+        if source_name and target_name:
+            label += f"  ({source_name} → {target_name})"
+        self.note_label.configure(text=f"{label} · {origin}")
         # with live rates the breakdown becomes a major-currencies table
         majors = None
         if custom is None and self.rates_cache:
@@ -2001,26 +2537,69 @@ class ConverterApp(ctk.CTk):
         ctk.CTkLabel(win, text="Click an entry to restore it.",
                      font=self.font_note, text_color=SECONDARY,
                      anchor="w").pack(fill="x", padx=16, pady=(0, 8))
+        filter_entry = ctk.CTkEntry(
+            win, font=self.font_entry, height=34, corner_radius=9,
+            fg_color=CONTROL, border_width=0, text_color=TEXT,
+            placeholder_text="Filter history…")
+        filter_entry.pack(fill="x", padx=16, pady=(0, 8))
         frame = ctk.CTkScrollableFrame(win, fg_color="transparent")
         frame.pack(fill="both", expand=True, padx=8)
-        if not self.history:
-            ctk.CTkLabel(frame, text="Nothing yet — results land here as "
-                                     "you calculate.", font=self.font_label,
-                         text_color=SECONDARY, anchor="w").pack(
-                             fill="x", padx=8, pady=8)
-        for entry in reversed(self.history):
-            text = f"{entry['item']} — {entry['summary']}\n{entry['time']}"
-            ctk.CTkButton(
-                frame, text=text, font=self.font_label, anchor="w",
-                fg_color=PANEL, hover_color=CONTROL, text_color=TEXT,
-                corner_radius=10,
-                command=lambda e=entry: self._restore_history(e)).pack(
-                    fill="x", pady=3)
-        ctk.CTkButton(win, text="Clear history", width=120, height=34,
+
+        def render(*_args):
+            for child in frame.winfo_children():
+                child.destroy()
+            query = filter_entry.get().strip().lower()
+            entries = [e for e in reversed(self.history)
+                       if query in f"{e['item']} {e['summary']}".lower()]
+            if not entries:
+                ctk.CTkLabel(frame, text="Nothing matches — results land "
+                                         "here as you calculate.",
+                             font=self.font_label, text_color=SECONDARY,
+                             anchor="w").pack(fill="x", padx=8, pady=8)
+            for entry in entries:
+                text = f"{entry['item']} — {entry['summary']}\n{entry['time']}"
+                ctk.CTkButton(
+                    frame, text=text, font=self.font_label, anchor="w",
+                    fg_color=PANEL, hover_color=CONTROL, text_color=TEXT,
+                    corner_radius=10,
+                    command=lambda e=entry: self._restore_history(e)).pack(
+                        fill="x", pady=3)
+
+        filter_entry.bind("<KeyRelease>", render)
+        render()
+        buttons = ctk.CTkFrame(win, fg_color="transparent")
+        buttons.pack(pady=12)
+        ctk.CTkButton(buttons, text="Export CSV", width=120, height=34,
                       corner_radius=9, fg_color=CONTROL,
-                      hover_color="#48484a", text_color=TEXT,
+                      hover_color=HOVER, text_color=TEXT,
                       font=self.font_label,
-                      command=self._clear_history).pack(pady=12)
+                      command=self._export_history_dialog).pack(side="left",
+                                                                padx=4)
+        ctk.CTkButton(buttons, text="Clear history", width=120, height=34,
+                      corner_radius=9, fg_color=CONTROL,
+                      hover_color=HOVER, text_color=TEXT,
+                      font=self.font_label,
+                      command=self._clear_history).pack(side="left", padx=4)
+
+    def _export_history_dialog(self):
+        if not self.history:
+            return
+        from tkinter import filedialog
+        path = filedialog.asksaveasfilename(
+            title="Export history as CSV", defaultextension=".csv",
+            filetypes=[("CSV", "*.csv")], initialfile="converter_history.csv")
+        if path:
+            self._export_history(path)
+
+    def _export_history(self, path):
+        import csv
+        with open(path, "w", newline="", encoding="utf-8") as handle:
+            writer = csv.writer(handle)
+            writer.writerow(["time", "mode", "calculator", "result"])
+            for entry in self.history:
+                writer.writerow([entry.get("time", ""), entry.get("mode", ""),
+                                 entry.get("item", ""),
+                                 entry.get("summary", "")])
 
     def _clear_history(self):
         self.history = []
@@ -2108,6 +2687,29 @@ class ConverterApp(ctk.CTk):
                 result = amount / rates[src] * rates[dst]
                 return (f"{amount:g} {src} = {result:,.4g} {dst}",
                         ("jump-currency", src, dst, amount))
+        # compound targets: "80 kg in st lb", "180 cm in ft in"
+        match = re.fullmatch(
+            r"(-?[\d.]+)\s*(kg|kilograms|g|grams)\s+(?:in|to)\s+"
+            r"(?:st|stone)(?:\s*(?:lb|lbs|pounds))?", text)
+        if match:
+            kilos = float(match.group(1))
+            if match.group(2) in ("g", "grams"):
+                kilos /= 1000
+            stone, pounds = kilograms_to_stone_pounds(kilos)
+            return (f"{match.group(1)} {match.group(2)} = "
+                    f"{stone} st {pounds} lb",
+                    ("jump-convert", "Mass", kilos, "kilograms", "pounds"))
+        match = re.fullmatch(
+            r"(-?[\d.]+)\s*(cm|centimetres|m|metres)\s+(?:in|to)\s+"
+            r"(?:ft|feet)(?:\s*(?:in|inches))?", text)
+        if match:
+            metres = float(match.group(1))
+            if match.group(2) in ("cm", "centimetres"):
+                metres /= 100
+            feet, inches = metres_to_feet_inches(metres)
+            return (f"{match.group(1)} {match.group(2)} = "
+                    f"{feet} ft {inches:g} in",
+                    ("jump-convert", "Length", metres, "metres", "feet"))
         match = re.fullmatch(
             r"(-?[\d.]+)\s*([a-zA-Z°µ ]+?)\s+(?:in|to|->|as)\s+([a-zA-Z°µ ]+)",
             text)
@@ -2248,16 +2850,28 @@ class ConverterApp(ctk.CTk):
                 self._quick_rows.append(("answer", answer[1], answer[0]))
             lowered = query.lower()
             scored = []
+            if not lowered:
+                # empty query: most recently used tools first
+                seen = []
+                for entry in reversed(self.history):
+                    key = (entry["mode"], entry["item"])
+                    if key in all_items and key not in seen:
+                        seen.append(key)
+                for mode, item in seen[:8]:
+                    scored.append((0, mode, item))
+                for mode, item in all_items:
+                    if (mode, item) not in seen:
+                        scored.append((1, mode, item))
             for mode, item in all_items:
+                if not lowered:
+                    continue
                 name = item.lower()
                 if mode == "Engineering":
                     about = ENG_ABOUT.get(item, "")
                 else:
                     about = MODE_BOOKS[mode][item].get("about", "")
                 haystack = f"{name} {mode.lower()} {about.lower()}"
-                if not lowered:
-                    scored.append((0, mode, item))
-                elif lowered in name:
+                if lowered in name:
                     scored.append((0 if name.startswith(lowered) else 1,
                                    mode, item))
                 elif all(part in name for part in lowered.split()):

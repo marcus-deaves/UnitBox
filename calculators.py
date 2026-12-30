@@ -1035,6 +1035,9 @@ INGREDIENTS = {  # grams per US cup, Omni's grams-to-cups table
     "Water": 236.59, "Flour": 141.60, "Milk": 243.08, "Sugar": 199.42,
     "Salt": 287.20, "Rice (raw)": 200.60, "Oats": 96.76, "Butter": 227.0,
     "Honey": 340.0, "Olive oil": 216.0,
+    "Brown sugar (packed)": 220.0, "Icing sugar": 120.0,
+    "Cocoa powder": 100.0, "Double cream": 240.0, "Yoghurt": 245.0,
+    "Instant yeast": 150.0,
 }
 
 
@@ -2910,4 +2913,614 @@ DEV_CALCULATORS = {
         "about": "What a character actually is underneath: its Unicode "
                  "codepoint, UTF-8 bytes and HTML entity.",
     },
+}
+
+
+# ---------------------------------------------------------- roadmap 4 build
+
+def _colour_chart(v):
+    import colorsys
+    import re as _re
+    raw = (v["Colour"] or "").strip()
+    rgb_match = _re.fullmatch(
+        r"rgb\(\s*(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*(\d{1,3})\s*\)", raw, _re.I)
+    if rgb_match:
+        r, g, b = (int(rgb_match.group(i)) for i in (1, 2, 3))
+    else:
+        hexpart = raw.lstrip("#")
+        if len(hexpart) == 3:
+            hexpart = "".join(ch * 2 for ch in hexpart)
+        if not _re.fullmatch(r"[0-9a-fA-F]{6}", hexpart or ""):
+            return None
+        r, g, b = (int(hexpart[i:i + 2], 16) for i in (0, 2, 4))
+    if max(r, g, b) > 255:
+        return None
+
+    def linear(channel):
+        c = channel / 255
+        return c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4
+
+    lum = 0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b)
+    return {"type": "swatch", "hex": f"#{r:02X}{g:02X}{b:02X}",
+            "rgb": (r, g, b),
+            "contrast_white": 1.05 / (lum + 0.05),
+            "contrast_black": (lum + 0.05) / 0.05}
+
+
+def _take_home_chart(v):
+    out = _take_home(v, lambda x: f"{x:g}")
+    if out is None:
+        return None
+
+    def money(text):
+        return float(text.replace("£", "").replace(",", ""))
+
+    rows = out[2]
+    segments = [("Take-home", money(rows[5]), "#30d158"),
+                ("Income tax", money(rows[2]), "#ff453a"),
+                ("National Insurance", money(rows[3]), "#ff9f0a"),
+                ("Pension", money(rows[1]), "#5e5ce6"),
+                ("Student loan", money(rows[4]), "#8e8e93")]
+    segments = [s for s in segments if s[1] > 0]
+    if not segments:
+        return None
+    return {"type": "stack", "segments": segments, "unit": "£"}
+
+
+def _credit_card_chart(v):
+    balance, apr, payment = v["Balance (£)"], v["APR (%)"], \
+        v["Monthly payment (£)"]
+    if None in (balance, apr, payment) or balance <= 0 or payment <= 0:
+        return None
+    i = apr / 100 / 12
+    if payment <= balance * i:
+        return None
+    points = [(0.0, float(balance))]
+    month = 0
+    while balance > 0 and month < 1200:
+        balance = balance * (1 + i) - payment
+        month += 1
+        if month % 12 == 0 or balance <= 0:
+            points.append((month / 12, max(balance, 0.0)))
+    return {"type": "line", "y_format": "money", "x_unit": "years",
+            "series": [{"points": points, "color": "accent",
+                        "label": "Balance left"}]}
+
+
+DEV_CALCULATORS["Colour Converter"]["chart"] = _colour_chart
+MONEY_CALCULATORS["UK Take-Home Pay"]["chart"] = _take_home_chart
+MONEY_CALCULATORS["Credit Card Payoff"]["chart"] = _credit_card_chart
+
+
+# ------------------------------------------------------- roadmap 4 additions
+
+# --- Dev ---
+
+def _cidr(v, fmt):
+    import ipaddress
+    raw = (v["IP / CIDR"] or "").strip()
+    try:
+        network = ipaddress.ip_network(raw, strict=False)
+        address = ipaddress.ip_address(raw.split("/")[0])
+    except ValueError:
+        return None
+    hosts = network.num_addresses
+    if network.prefixlen <= 30 and hosts > 2:
+        usable = f"{network.network_address + 1} – {network.broadcast_address - 1}"
+        count = f"{hosts - 2:,}"
+    else:
+        usable = "—"
+        count = f"{hosts:,}"
+    rows = [str(network.network_address), str(network.broadcast_address),
+            str(network.netmask), f"/{network.prefixlen}", count, usable,
+            str(address)]
+    return str(network.network_address), "network", rows, \
+        "IPv4 subnet maths via the standard ipaddress library"
+
+
+def _encode_decode(v, fmt):
+    import base64
+    import urllib.parse
+    raw = v["Text"] or ""
+    if not raw:
+        return None
+    mode = v["Operation"]
+    try:
+        if mode == "Base64 encode":
+            out = base64.b64encode(raw.encode()).decode()
+        elif mode == "Base64 decode":
+            out = base64.b64decode(raw.strip(), validate=True).decode()
+        elif mode == "URL encode":
+            out = urllib.parse.quote(raw, safe="")
+        else:
+            out = urllib.parse.unquote(raw)
+    except Exception:
+        return None
+    rows = [out, f"{len(raw)} chars in", f"{len(out)} chars out"]
+    return out[:44] + ("…" if len(out) > 44 else ""), "", rows, \
+        "Full output is in the breakdown — Copy All grabs it whole"
+
+
+def _cron_explain(v, fmt):
+    import datetime as _d
+    raw = (v["Cron expression"] or "").strip()
+    parts = raw.split()
+    if len(parts) != 5:
+        return None
+
+    def parse_field(field, lo, hi):
+        values = set()
+        for chunk in field.split(","):
+            step = 1
+            if "/" in chunk:
+                chunk, step_text = chunk.split("/", 1)
+                step = int(step_text)
+            if chunk == "*":
+                start, end = lo, hi
+            elif "-" in chunk:
+                start, end = (int(x) for x in chunk.split("-", 1))
+            else:
+                start = end = int(chunk)
+            values.update(range(start, end + 1, step))
+        return values
+
+    try:
+        minutes = parse_field(parts[0], 0, 59)
+        hours = parse_field(parts[1], 0, 23)
+        dom = parse_field(parts[2], 1, 31)
+        months = parse_field(parts[3], 1, 12)
+        dow = parse_field(parts[4], 0, 7)
+    except (ValueError, IndexError):
+        return None
+    dow = {0 if d == 7 else d for d in dow}  # cron: 0 and 7 are Sunday
+
+    def describe(field, every, parsed, names=None):
+        if field == "*":
+            return every
+        values = sorted(parsed)
+
+        def label(value):
+            return names[value] if names else str(value)
+
+        if len(values) >= 3 and \
+                values == list(range(values[0], values[-1] + 1)):
+            return f"{label(values[0])}–{label(values[-1])}"
+        return ", ".join(label(value) for value in values)
+
+    month_names = ["", "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul",
+                   "Aug", "Sep", "Oct", "Nov", "Dec"]
+    day_names = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"]
+    meaning = (f"Minute {describe(parts[0], 'every minute', minutes)} · "
+               f"hour {describe(parts[1], 'every hour', hours)} · "
+               f"day-of-month {describe(parts[2], 'every day', dom)} · "
+               f"month {describe(parts[3], 'every month', months, month_names)} · "
+               f"weekday {describe(parts[4], 'every day', dow, day_names)}")
+    runs = []
+    moment = _d.datetime.now().replace(second=0, microsecond=0) + \
+        _d.timedelta(minutes=1)
+    steps = 0
+    while len(runs) < 3 and steps < 600_000:
+        cron_dow = (moment.weekday() + 1) % 7
+        if moment.minute in minutes and moment.hour in hours and \
+                moment.day in dom and moment.month in months and \
+                cron_dow in dow:
+            runs.append(moment.strftime("%a %d %b %Y %H:%M"))
+        moment += _d.timedelta(minutes=1)
+        steps += 1
+    while len(runs) < 3:
+        runs.append("— (not within a year)")
+    rows = [parts[0], parts[1], parts[2], parts[3], parts[4],
+            runs[0], runs[1], runs[2]]
+    return runs[0], "next run", rows, meaning
+
+
+def _transfer_time(v, fmt):
+    size, speed = v["File size"], v["Connection speed"]
+    if not size or not speed or size <= 0 or speed <= 0:
+        return None
+    size_bits = size * {"MB": 8e6, "GB": 8e9, "TB": 8e12,
+                        "MiB": 8 * 1048576, "GiB": 8 * 1073741824,
+                        "TiB": 8 * 1099511627776}[v["Size unit"]]
+    speed_bps = speed * {"Mbps": 1e6, "Gbps": 1e9, "Kbps": 1e3,
+                         "MB/s": 8e6}[v["Speed unit"]]
+    seconds = size_bits / speed_bps
+    hours, rem = divmod(int(seconds + 0.5), 3600)
+    mins, secs = divmod(rem, 60)
+    human = f"{hours}h {mins}m" if hours else \
+        f"{mins}m {secs}s" if mins else f"{secs}s"
+    rows = [human, f"{seconds:,.0f}", f"{size_bits / 8e6:,.1f}",
+            f"{speed_bps / 1e6:,.2f}"]
+    return human, "", rows, \
+        "At the full rated speed — real transfers run 5–15% slower"
+
+
+def _generator(v, fmt):
+    import secrets
+    import string
+    import uuid
+    kind, count = v["Generate"], v["How many"]
+    if count is None or count < 1:
+        return None
+    count = min(int(count), 5)
+    out = []
+    for _ in range(count):
+        if kind == "UUID":
+            out.append(str(uuid.uuid4()))
+        elif kind == "PIN (6 digits)":
+            out.append("".join(secrets.choice(string.digits)
+                               for _ in range(6)))
+        else:
+            length = 16 if kind == "Password (16)" else 24
+            alphabet = string.ascii_letters + string.digits + "!@#$%^&*"
+            out.append("".join(secrets.choice(alphabet)
+                               for _ in range(length)))
+    rows = out + ["—"] * (5 - len(out))
+    return out[0][:30], "", rows, \
+        "Generated locally with the secrets module — change any option " \
+        "to generate a fresh set"
+
+
+def _hash_text(v, fmt):
+    import hashlib
+    raw = v["Text"] or ""
+    if not raw:
+        return None
+    data = raw.encode()
+    rows = [hashlib.md5(data).hexdigest(), hashlib.sha1(data).hexdigest(),
+            hashlib.sha256(data).hexdigest()]
+    return rows[2][:24] + "…", "SHA-256", rows, \
+        "UTF-8 encoded before hashing, like most tools do"
+
+
+DEV_CALCULATORS["CIDR / Subnet"] = {
+    "fields": [text("IP / CIDR")],
+    "rows": ["Network address", "Broadcast", "Subnet mask", "Prefix",
+             "Usable hosts", "Usable range", "Your address"],
+    "compute": _cidr,
+    "about": "Subnet maths for an IPv4 address with a prefix — "
+             "192.168.1.10/24 — network, broadcast, mask and host range.",
+}
+DEV_CALCULATORS["Base64 / URL Codec"] = {
+    "fields": [choice("Operation", ["Base64 encode", "Base64 decode",
+                                    "URL encode", "URL decode"]),
+               {"label": "Text", "type": "area", "default": "",
+                "optional": False}],
+    "rows": ["Output", "Length in", "Length out"],
+    "compute": _encode_decode,
+    "about": "Encode or decode Base64 and URL percent-encoding — the "
+             "two formats that show up in every API, token and link.",
+}
+DEV_CALCULATORS["Cron Explainer"] = {
+    "fields": [text("Cron expression")],
+    "rows": ["Minute field", "Hour field", "Day-of-month field",
+             "Month field", "Weekday field", "Next run", "Then",
+             "And then"],
+    "compute": _cron_explain,
+    "about": "Turns */15 9-17 * * 1-5 into plain English, with the "
+             "next three times it will actually fire.",
+}
+DEV_CALCULATORS["Transfer Time"] = {
+    "fields": [num("File size"),
+               choice("Size unit", ["MB", "GB", "TB", "MiB", "GiB", "TiB"],
+                      "GB"),
+               num("Connection speed"),
+               choice("Speed unit", ["Mbps", "Gbps", "Kbps", "MB/s"],
+                      "Mbps")],
+    "rows": ["Transfer time", "Seconds", "File size (MB)",
+             "Speed (Mbps)"],
+    "compute": _transfer_time,
+    "about": "How long a file really takes at a given connection "
+             "speed — bits vs bytes handled properly.",
+}
+DEV_CALCULATORS["Generator"] = {
+    "fields": [choice("Generate", ["UUID", "Password (16)",
+                                   "Password (24)", "PIN (6 digits)"]),
+               num("How many", "1")],
+    "rows": ["1", "2", "3", "4", "5"],
+    "compute": _generator,
+    "about": "UUIDs, passwords and PINs from the local secrets "
+             "module — nothing leaves the machine.",
+}
+DEV_CALCULATORS["Hash"] = {
+    "fields": [text("Text")],
+    "rows": ["MD5", "SHA-1", "SHA-256"],
+    "compute": _hash_text,
+    "about": "MD5, SHA-1 and SHA-256 digests of any text — for "
+             "checksums, cache keys and spotting duplicates.",
+}
+
+# --- Workshop ---
+
+def _esteps(v, fmt):
+    current, requested, measured = v["Current E-steps"], \
+        v["Requested (mm)"], v["Measured (mm)"]
+    if None in (current, requested, measured) or measured <= 0:
+        return None
+    new_steps = current * requested / measured
+    error = (measured - requested) / requested * 100
+    rows = [f"{new_steps:.1f}", f"{error:+.1f}%",
+            "Over-extruding" if error > 0 else "Under-extruding",
+            f"{current:g}"]
+    return f"{new_steps:.1f}", "steps/mm", rows, \
+        "New steps = current × requested ÷ measured — re-run the test " \
+        "after changing it"
+
+
+def _rc_cutoff(v, fmt):
+    import math
+    resistance, capacitance = v["Resistance (Ω)"], v["Capacitance (µF)"]
+    if not resistance or not capacitance or resistance <= 0 \
+            or capacitance <= 0:
+        return None
+    fc = 1 / (2 * math.pi * resistance * capacitance * 1e-6)
+    rows = [f"{fc:,.4g} Hz", f"{capacitance * 1000:,.4g} nF",
+            f"{1 / fc * 1000:.4g} ms"]
+    return f"{fc:,.4g}", "Hz", rows, "f = 1 / (2πRC) — the −3 dB point"
+
+
+def _capacitor_code(v, fmt):
+    raw = (v["Code"] or "").strip()
+    if len(raw) != 3 or not raw.isdigit():
+        return None
+    pf = int(raw[:2]) * 10 ** int(raw[2])
+    rows = [f"{pf:,} pF", f"{pf / 1000:g} nF", f"{pf / 1e6:g} µF"]
+    return f"{pf / 1000:g}", "nF", rows, \
+        "First two digits are the value, the third is the multiplier " \
+        "(zeros), in picofarads"
+
+
+def _timer_555(v, fmt):
+    r1, r2 = v["R1 (kΩ)"], v["R2 (kΩ)"]
+    capacitance = v["Capacitance (µF)"]
+    if None in (r1, capacitance) or capacitance <= 0:
+        return None
+    if v["Mode"] == "Astable (oscillator)":
+        if not r2 or r1 <= 0 or r2 <= 0:
+            return None
+        freq = 1.44 / ((r1 + 2 * r2) * capacitance) * 1000
+        duty = (r1 + r2) / (r1 + 2 * r2) * 100
+        rows = [f"{freq:,.4g} Hz", f"{1000 / freq:.4g} ms",
+                f"{duty:.1f}%", f"{(r1 + r2) * capacitance / 1000:.4g} s"]
+        return f"{freq:,.4g}", "Hz", rows, \
+            "f = 1.44 / ((R1 + 2·R2) · C) with R in kΩ, C in µF"
+    pulse = 1.1 * r1 * capacitance / 1000
+    rows = [f"{pulse:.4g} s", f"{pulse * 1000:.4g} ms", "—",
+            f"{r1 * capacitance / 1000:.4g} s"]
+    return f"{pulse:.4g}", "s pulse", rows, \
+        "t = 1.1 · R · C — one shot per trigger"
+
+
+def _tile_estimator(v, fmt):
+    import math
+    room_l, room_w = v["Room length (m)"], v["Room width (m)"]
+    tile_l, tile_w = v["Tile length (cm)"], v["Tile width (cm)"]
+    wastage = v["Wastage (%)"]
+    if None in (room_l, room_w, tile_l, tile_w) or \
+            min(room_l, room_w, tile_l, tile_w) <= 0:
+        return None
+    wastage = wastage or 10
+    area = room_l * room_w
+    tile_area = tile_l * tile_w / 10000
+    exact = area / tile_area
+    with_waste = math.ceil(exact * (1 + wastage / 100))
+    rows = [f"{area:.2f} m²", f"{exact:.0f}", str(with_waste),
+            f"{math.ceil(with_waste / 10)}", f"{wastage:g}%"]
+    return str(with_waste), "tiles", rows, \
+        "Boxes of 10 — buy the wastage, cuts and breakages eat tiles"
+
+
+def _board_feet(v, fmt):
+    length, width, thick = v["Length (in)"], v["Width (in)"], \
+        v["Thickness (in)"]
+    qty = v["Quantity"]
+    if None in (length, width, thick) or min(length, width, thick) <= 0:
+        return None
+    qty = qty or 1
+    per = length * width * thick / 144
+    rows = [f"{per:.2f}", f"{per * qty:.2f}",
+            f"{per * qty * 0.0023597:.4f} m³", f"{qty:g}"]
+    return f"{per * qty:.2f}", "board feet", rows, \
+        "One board foot = 144 cubic inches (12×12×1)"
+
+
+WORKSHOP_CALCULATORS["E-Steps Calibration"] = {
+    "fields": [num("Current E-steps"), num("Requested (mm)"),
+               num("Measured (mm)")],
+    "rows": ["New E-steps", "Error", "Direction", "Was"],
+    "compute": _esteps,
+    "about": "Mark 120 mm, extrude 100, measure what's left — this "
+             "turns the measurement into your new E-steps value.",
+}
+WORKSHOP_CALCULATORS["RC Filter Cutoff"] = {
+    "fields": [num("Resistance (Ω)"), num("Capacitance (µF)")],
+    "rows": ["Cutoff frequency", "Capacitance", "Period at cutoff"],
+    "compute": _rc_cutoff,
+    "about": "The −3 dB cutoff of a first-order RC low/high-pass "
+             "filter — audio crossovers, debouncing, smoothing.",
+}
+WORKSHOP_CALCULATORS["Capacitor Code"] = {
+    "fields": [text("Code")],
+    "rows": ["Picofarads", "Nanofarads", "Microfarads"],
+    "compute": _capacitor_code,
+    "about": "Reads the 3-digit code printed on ceramic capacitors: "
+             "104 → 100 nF, 222 → 2.2 nF.",
+}
+WORKSHOP_CALCULATORS["555 Timer"] = {
+    "fields": [choice("Mode", ["Astable (oscillator)",
+                                "Monostable (one-shot)"]),
+               num("R1 (kΩ)"), num("R2 (kΩ)", optional=True),
+               num("Capacitance (µF)")],
+    "rows": ["Frequency / pulse", "Period / ms", "Duty cycle",
+             "RC time"],
+    "compute": _timer_555,
+    "about": "The classic 555: astable frequency and duty cycle, or "
+             "monostable pulse width, from R and C.",
+}
+WORKSHOP_CALCULATORS["Tile & Flooring Estimator"] = {
+    "fields": [num("Room length (m)"), num("Room width (m)"),
+               num("Tile length (cm)"), num("Tile width (cm)"),
+               num("Wastage (%)", optional=True)],
+    "rows": ["Room area", "Tiles (exact)", "Tiles to buy",
+             "Boxes of 10", "Wastage allowed"],
+    "compute": _tile_estimator,
+    "about": "Tiles for a rectangular room, with cutting wastage on "
+             "top (10% if you leave it blank).",
+}
+WORKSHOP_CALCULATORS["Board Feet"] = {
+    "fields": [num("Length (in)"), num("Width (in)"),
+               num("Thickness (in)"), num("Quantity", optional=True)],
+    "rows": ["Per board", "Total", "Cubic metres", "Boards"],
+    "compute": _board_feet,
+    "about": "Timber volume in board feet — the unit lumber yards "
+             "actually price by — plus cubic metres.",
+}
+
+# --- Kitchen ---
+
+def _bakers_percent(v, fmt):
+    flour, hydration = v["Flour (g)"], v["Hydration (%)"]
+    salt_pct = v["Salt (%)"]
+    starter_pct = v["Starter (%)"]
+    if not flour or not hydration or flour <= 0:
+        return None
+    salt_pct = 2 if salt_pct is None else salt_pct
+    starter_pct = 0 if starter_pct is None else starter_pct
+    water = flour * hydration / 100
+    salt = flour * salt_pct / 100
+    starter = flour * starter_pct / 100
+    total = flour + water + salt + starter
+    rows = [f"{water:g}", f"{salt:g}", f"{starter:g}", f"{total:g}"]
+    return f"{total:g}", "g dough", rows, \
+        "Everything is a percentage of the flour weight — that's the " \
+        "whole baker's-percentage system"
+
+
+def _air_fryer(v, fmt):
+    temp, minutes = v["Oven temperature (°C)"], v["Oven time (minutes)"]
+    if not temp or not minutes or temp <= 0 or minutes <= 0:
+        return None
+    af_temp = max(120, temp - 20)
+    af_time = minutes * 0.8
+    rows = [f"{af_temp:.0f} °C", f"{af_time:.0f} min",
+            f"{(temp * 9 / 5 + 32):.0f} °F"]
+    return f"{af_temp:.0f} °C · {af_time:.0f} min", "", rows, \
+        "The usual rule: 20 °C cooler and about 20% less time than " \
+        "a fan oven — check early the first time"
+
+
+KITCHEN_CALCULATORS["Baker's Percentages"] = {
+    "fields": [num("Flour (g)"), num("Hydration (%)"),
+               num("Salt (%)", optional=True),
+               num("Starter (%)", optional=True)],
+    "rows": ["Water", "Salt", "Starter", "Total dough"],
+    "compute": _bakers_percent,
+    "about": "Bread maths the way bakers write it: every ingredient "
+             "as a percentage of the flour. Salt defaults to 2%.",
+}
+KITCHEN_CALCULATORS["Air Fryer Converter"] = {
+    "fields": [num("Oven temperature (°C)"), num("Oven time (minutes)")],
+    "rows": ["Air fryer temperature", "Air fryer time",
+             "Oven temp in °F"],
+    "compute": _air_fryer,
+    "about": "Conventional oven instructions translated for an air "
+             "fryer: cooler and quicker, because the fan is closer.",
+}
+
+# --- Money ---
+
+def _mortgage_overpay(v, fmt):
+    price, deposit = v["Price (£)"], v["Deposit (£)"]
+    rate, years = v["Annual rate (%)"], v["Years"]
+    overpay = v["Overpayment (£/month)"]
+    if None in (price, deposit, rate, years, overpay):
+        return None
+    balance = price - deposit
+    months = int(years * 12)
+    if balance <= 0 or months <= 0 or overpay < 0:
+        return None
+    i = rate / 100 / 12
+    payment = balance / months if i == 0 else \
+        balance * i / (1 - (1 + i) ** -months)
+
+    def run(extra):
+        bal, total_interest, month = balance, 0.0, 0
+        while bal > 0 and month < 1200:
+            interest = bal * i
+            total_interest += interest
+            bal -= payment + extra - interest
+            month += 1
+        return month, total_interest
+
+    base_months, base_interest = run(0)
+    new_months, new_interest = run(overpay)
+    saved_years = (base_months - new_months) / 12
+    rows = [f"{new_months // 12}y {new_months % 12}m",
+            f"{base_months - new_months} months",
+            money(new_interest), money(base_interest - new_interest),
+            money(payment + overpay)]
+    return money(base_interest - new_interest), "interest saved", rows, \
+        f"Overpaying {money(overpay)} a month clears it " \
+        f"{saved_years:.1f} years early"
+
+
+def _emergency_fund(v, fmt):
+    monthly = v["Monthly essentials (£)"]
+    saved = v["Already saved (£)"]
+    if monthly is None or monthly <= 0:
+        return None
+    saved = saved or 0
+    rows = [money(monthly * 3), money(monthly * 6), money(monthly * 12),
+            money(max(monthly * 6 - saved, 0))]
+    return money(monthly * 6), "6-month fund", rows, \
+        "Six months of essentials is the usual target — three is a " \
+        "solid start"
+
+
+def _net_worth(v, fmt):
+    fields = ["Cash & savings (£)", "Investments (£)", "Property (£)",
+              "Other assets (£)", "Debts (£)", "Monthly income (£)",
+              "Monthly saving (£)"]
+    if any(v[f] is None for f in ("Cash & savings (£)", "Investments (£)",
+                                  "Property (£)", "Debts (£)")):
+        return None
+    assets = sum(v[f] or 0 for f in fields[:4])
+    debts = v["Debts (£)"] or 0
+    worth = assets - debts
+    rate = None
+    if v["Monthly income (£)"] and v["Monthly saving (£)"] is not None:
+        rate = v["Monthly saving (£)"] / v["Monthly income (£)"] * 100
+    rows = [money(assets), money(debts), money(worth),
+            f"{rate:.1f}%" if rate is not None else "—"]
+    return money(worth), "net worth", rows, \
+        "Assets minus debts — the savings rate is what moves it"
+
+
+MONEY_CALCULATORS["Mortgage Overpayment"] = {
+    "fields": [num("Price (£)"), num("Deposit (£)"),
+               num("Annual rate (%)"), num("Years"),
+               num("Overpayment (£/month)")],
+    "rows": ["New term", "Time saved", "Interest with overpay",
+             "Interest saved", "Monthly outlay"],
+    "compute": _mortgage_overpay,
+    "about": "What a monthly overpayment actually does: term cut, "
+             "and the interest you never pay.",
+}
+MONEY_CALCULATORS["Emergency Fund"] = {
+    "fields": [num("Monthly essentials (£)"),
+               num("Already saved (£)", optional=True)],
+    "rows": ["3 months", "6 months", "12 months", "Still to save (6m)"],
+    "compute": _emergency_fund,
+    "about": "How big a safety net is, in months of the bills you'd "
+             "still have to pay with no income.",
+}
+MONEY_CALCULATORS["Net Worth"] = {
+    "fields": [num("Cash & savings (£)"), num("Investments (£)"),
+               num("Property (£)"), num("Other assets (£)", optional=True),
+               num("Debts (£)"),
+               num("Monthly income (£)", optional=True),
+               num("Monthly saving (£)", optional=True)],
+    "rows": ["Total assets", "Total debts", "Net worth", "Savings rate"],
+    "compute": _net_worth,
+    "about": "The whole balance sheet on one screen: what you own, "
+             "what you owe, and the rate you're moving at.",
 }

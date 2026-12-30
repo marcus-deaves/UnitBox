@@ -177,3 +177,73 @@ def test_unix_timestamp():
         {"Direction": "Timestamp → date & time", "Value": "1767225600"},
         FMT)
     assert out[2][0] == "2026-01-01 00:00:00 UTC"
+
+
+# ------------------------------------------------------------ roadmap 4
+
+def test_cidr():
+    out = C.DEV_CALCULATORS["CIDR / Subnet"]["compute"](
+        {"IP / CIDR": "192.168.1.10/24"}, FMT)
+    assert out[2][0] == "192.168.1.0"
+    assert out[2][4] == "254"
+
+
+def test_cron_next_run_shape():
+    out = C.DEV_CALCULATORS["Cron Explainer"]["compute"](
+        {"Cron expression": "*/15 9-17 * * 1-5"}, FMT)
+    assert "Mon–Fri" in out[3]
+    assert out[2][5] != "— (not within a year)"
+
+
+def test_rc_cutoff():
+    out = C.WORKSHOP_CALCULATORS["RC Filter Cutoff"]["compute"](
+        {"Resistance (Ω)": 10000.0, "Capacitance (µF)": 0.1}, FMT)
+    assert abs(float(out[0].replace(",", "")) - 159.155) < 0.1
+
+
+def test_capacitor_code():
+    out = C.WORKSHOP_CALCULATORS["Capacitor Code"]["compute"](
+        {"Code": "104"}, FMT)
+    assert out[2][1] == "100 nF"
+
+
+def test_esteps():
+    out = C.WORKSHOP_CALCULATORS["E-Steps Calibration"]["compute"](
+        {"Current E-steps": 93.0, "Requested (mm)": 100.0,
+         "Measured (mm)": 96.0}, FMT)
+    assert out[0] == "96.9"
+
+
+def test_bakers_percentages():
+    out = C.KITCHEN_CALCULATORS["Baker's Percentages"]["compute"](
+        {"Flour (g)": 500.0, "Hydration (%)": 70.0, "Salt (%)": None,
+         "Starter (%)": 20.0}, FMT)
+    assert out[2] == ["350", "10", "100", "960"]
+
+
+def test_mortgage_overpayment_saves():
+    out = C.MONEY_CALCULATORS["Mortgage Overpayment"]["compute"](
+        {"Price (£)": 250000.0, "Deposit (£)": 25000.0,
+         "Annual rate (%)": 4.5, "Years": 25.0,
+         "Overpayment (£/month)": 200.0}, FMT)
+    assert money_of(out[0]) > 30000  # interest saved
+    assert out[2][1] == "67 months"
+
+
+def test_transfer_time():
+    out = C.DEV_CALCULATORS["Transfer Time"]["compute"](
+        {"File size": 4.7, "Size unit": "GB", "Connection speed": 100.0,
+         "Speed unit": "Mbps"}, FMT)
+    assert out[0] == "6m 16s"
+
+
+def test_hash_sha256():
+    out = C.DEV_CALCULATORS["Hash"]["compute"]({"Text": "hello"}, FMT)
+    assert out[2][2].startswith("2cf24dba5fb0a30e")
+
+
+def test_colour_contrast():
+    chart = C.DEV_CALCULATORS["Colour Converter"]["chart"](
+        {"Colour": "#0a84ff"})
+    assert abs(chart["contrast_white"] - 3.65) < 0.05
+    assert abs(chart["contrast_black"] - 5.76) < 0.05

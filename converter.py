@@ -134,16 +134,22 @@ def one_shot(argv):
                      "lbs": "pounds", "oz": "ounces", "st": "stone",
                      "m": "metres", "cm": "centimetres", "mm": "millimetres",
                      "km": "kilometres", "mph": "miles/hour",
-                     "l": "litres", "ml": "millilitres"}
+                     "l": "litres", "ml": "millilitres",
+                     "kwh": "kilowatt-hours", "nm": "newton metres",
+                     "kn": "kilonewtons", "hp": "horsepower (hp)",
+                     "btu": "BTU", "psi": "psi", "sqft": "square feet",
+                     "sqm": "square metres", "gb": "gigabytes",
+                     "mb": "megabytes", "tb": "terabytes"}
     source_name = abbreviations.get(argv[1].lower(), argv[1].lower())
     target_name = abbreviations.get(argv[2].lower(), argv[2].lower())
-    if source_name in TEMPERATURE_UNITS or target_name in TEMPERATURE_UNITS:
-        source = resolve(source_name, TEMPERATURE_UNITS)
-        target = resolve(target_name, TEMPERATURE_UNITS)
-        if source and target:
-            result = convert_temperature(value, source, target)
-            print(f"{value:g} {source} = {result:g} {target}")
-            return 0
+    # temperature first when both sides resolve there — otherwise "f"
+    # would match feet and "c" a dozen metric units
+    temp_source = resolve(source_name, TEMPERATURE_UNITS)
+    temp_target = resolve(target_name, TEMPERATURE_UNITS)
+    if temp_source and temp_target:
+        result = convert_temperature(value, temp_source, temp_target)
+        print(f"{value:g} {temp_source} = {result:g} {temp_target}")
+        return 0
     for category, units in UNITS.items():
         source = resolve(source_name, list(units))
         target = resolve(target_name, list(units))
