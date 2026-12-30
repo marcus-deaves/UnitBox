@@ -506,3 +506,285 @@ MONEY_CALCULATORS = {
         "compute": _cagr,
     },
 }
+
+
+# ------------------------------------------- summaries and charts (Omni-style)
+# "about": one or two plain sentences shown under the panel.
+# "chart": fn(values) -> a chart spec the GUI draws when maximised:
+#   gauge: coloured category bar with a marker at the value
+#   line:  one or more series, optional dashed horizontal target line
+#   bars:  labelled bars compared side by side
+
+def _gauge(lo, hi, segments, value):
+    return {"type": "gauge", "min": lo, "max": hi, "segments": segments,
+            "value": value}
+
+
+def _bmi_chart(v):
+    weight, height_cm = v["Weight (kg)"], v["Height (cm)"]
+    if not weight or not height_cm or weight <= 0 or height_cm <= 0:
+        return None
+    bmi = weight / (height_cm / 100) ** 2
+    return _gauge(13, 42, [(18.5, "#7d3cff", "Underweight"),
+                           (25, "#2eb5a6", "Healthy"),
+                           (30, "#ffcc00", "Overweight"),
+                           (42, "#ff453a", "Obese")], bmi)
+
+
+def _body_fat_chart(v):
+    result = _body_fat(v, None)
+    if result is None:
+        return None
+    bf = float(result[0])
+    if v["Sex"] == "Male":
+        segments = [(6, "#7d3cff", "Essential"), (14, "#2eb5a6", "Athletic"),
+                    (18, "#64d2ff", "Fitness"), (25, "#ffcc00", "Average"),
+                    (42, "#ff453a", "Obese")]
+    else:
+        segments = [(14, "#7d3cff", "Essential"), (21, "#2eb5a6", "Athletic"),
+                    (25, "#64d2ff", "Fitness"), (32, "#ffcc00", "Average"),
+                    (45, "#ff453a", "Obese")]
+    return _gauge(segments[0][0] - 4, segments[-1][0], segments, bf)
+
+
+def _ideal_weight_chart(v):
+    height_cm = v["Height (cm)"]
+    if not height_cm or height_cm <= 0:
+        return None
+    h = height_cm / 100
+    devine = float(_ideal_weight(v, None)[0])
+    lo, hi = 18.5 * h * h, 24.9 * h * h
+    span_lo, span_hi = lo * 0.8, hi * 1.25
+    return _gauge(span_lo, span_hi,
+                  [(lo, "#636366", "Below healthy"), (hi, "#2eb5a6", "Healthy BMI range"),
+                   (span_hi, "#636366", "Above healthy")], devine)
+
+
+def _tdee_chart(v):
+    sex, weight, height, age = v["Sex"], v["Weight (kg)"], v["Height (cm)"], v["Age"]
+    if min(weight or 0, height or 0, age or 0) <= 0:
+        return None
+    bmr = 10 * weight + 6.25 * height - 5 * age + (5 if sex == "Male" else -161)
+    tdee = bmr * ACTIVITY[v["Activity level"]]
+    return {"type": "bars", "unit": " kcal",
+            "items": [("BMR", bmr, "#636366"), ("Maintenance", tdee, "accent"),
+                      ("Lose 0.5 kg/wk", tdee - 500, "#2eb5a6"),
+                      ("Lose 1 kg/wk", tdee - 1000, "#ffcc00"),
+                      ("Gain 0.5 kg/wk", tdee + 500, "#ff9f0a")]}
+
+
+def _bmr_chart(v):
+    sex, weight, height, age = v["Sex"], v["Weight (kg)"], v["Height (cm)"], v["Age"]
+    if min(weight or 0, height or 0, age or 0) <= 0:
+        return None
+    if sex == "Male":
+        mifflin = 10 * weight + 6.25 * height - 5 * age + 5
+        harris = 13.397 * weight + 4.799 * height - 5.677 * age + 88.362
+    else:
+        mifflin = 10 * weight + 6.25 * height - 5 * age - 161
+        harris = 9.247 * weight + 3.098 * height - 4.330 * age + 447.593
+    return {"type": "bars", "unit": " kcal",
+            "items": [("Mifflin-St Jeor", mifflin, "accent"),
+                      ("Harris-Benedict", harris, "#636366")]}
+
+
+def _macros_chart(v):
+    calories = v["Daily calories (kcal)"]
+    if not calories or calories <= 0:
+        return None
+    p, c, f = SPLITS[v["Split"]]
+    return {"type": "bars", "unit": " kcal",
+            "items": [("Protein", calories * p, "#ff453a"),
+                      ("Carbs", calories * c, "#ffcc00"),
+                      ("Fat", calories * f, "#64d2ff")]}
+
+
+def _one_rep_max_chart(v):
+    weight, reps = v["Weight lifted (kg)"], v["Reps"]
+    if not weight or not reps or weight <= 0 or reps <= 0 or reps >= 37:
+        return None
+    max1 = weight * (1 + reps / 30)
+    return {"type": "bars", "unit": " kg",
+            "items": [("100%", max1, "accent"), ("90%", max1 * 0.9, "#64d2ff"),
+                      ("80%", max1 * 0.8, "#64d2ff"), ("70%", max1 * 0.7, "#64d2ff"),
+                      ("60%", max1 * 0.6, "#64d2ff")]}
+
+
+def _pace_chart(v):
+    distance = v["Distance (km)"]
+    minutes, seconds = v["Time (minutes)"], v["Time (seconds)"] or 0
+    if not distance or distance <= 0 or (minutes or 0) < 0 or ((minutes or 0) == 0 and seconds == 0):
+        return None
+    pace = ((minutes or 0) * 60 + seconds) / distance
+    return {"type": "bars", "unit": "",
+            "items": [("5K", pace * 5, "accent"), ("10K", pace * 10, "#64d2ff"),
+                      ("Half", pace * 21.0975, "#64d2ff"),
+                      ("Marathon", pace * 42.195, "#64d2ff")],
+            "format": "time"}
+
+
+def _compound_chart(v):
+    principal = v["Starting amount (£)"]
+    monthly = v["Monthly contribution (£)"] or 0
+    rate, years = v["Annual return (%)"], v["Years"]
+    if principal is None or years is None or rate is None or years <= 0 or years > 100:
+        return None
+    i = rate / 100 / 12
+    balance_pts, contrib_pts = [], []
+    for month in range(0, int(years * 12) + 1, 6):
+        if i == 0:
+            balance = principal + monthly * month
+        else:
+            balance = principal * (1 + i) ** month + monthly * (((1 + i) ** month - 1) / i)
+        balance_pts.append((month / 12, balance))
+        contrib_pts.append((month / 12, principal + monthly * month))
+    return {"type": "line", "y_format": "money",
+            "series": [{"points": balance_pts, "color": "accent", "label": "Balance"},
+                       {"points": contrib_pts, "color": "#636366", "label": "You put in"}]}
+
+
+def _savings_goal_chart(v):
+    target = v["Target (£)"]
+    current = v["Already saved (£)"] or 0
+    rate, years = v["Annual return (%)"], v["Years"]
+    if not target or years is None or rate is None or years <= 0 or years > 100:
+        return None
+    result = _savings_goal(v, None)
+    if result is None:
+        return None
+    monthly = float(result[0].replace("£", "").replace(",", ""))
+    i = rate / 100 / 12
+    points = []
+    for month in range(0, int(years * 12) + 1, 3):
+        if i == 0:
+            balance = current + monthly * month
+        else:
+            balance = current * (1 + i) ** month + monthly * (((1 + i) ** month - 1) / i)
+        points.append((month / 12, balance))
+    return {"type": "line", "y_format": "money", "hline": (target, "Target"),
+            "series": [{"points": points, "color": "accent", "label": "Savings"}]}
+
+
+def _loan_chart(v):
+    amount, rate, years = v["Loan amount (£)"], v["Annual rate (%)"], v["Years"]
+    if not amount or years is None or rate is None or amount <= 0 or years <= 0:
+        return None
+    result = _loan(v, None)
+    monthly = float(result[0].replace("£", "").replace(",", ""))
+    total_interest = monthly * int(years * 12) - amount
+    return {"type": "bars", "unit": "",
+            "items": [("You borrow", amount, "accent"),
+                      ("Interest", max(total_interest, 0), "#ff453a"),
+                      ("Total repaid", amount + max(total_interest, 0), "#636366")],
+            "format": "money"}
+
+
+def _roi_chart(v):
+    invested, returned = v["Amount invested (£)"], v["Amount returned (£)"]
+    if not invested or returned is None or invested <= 0:
+        return None
+    return {"type": "bars", "unit": "", "format": "money",
+            "items": [("Invested", invested, "#636366"),
+                      ("Returned", returned, "accent")]}
+
+
+def _pay_rise_chart(v):
+    current, rise = v["Current salary (£)"], v["Rise (%)"]
+    if not current or rise is None or current <= 0:
+        return None
+    return {"type": "bars", "unit": "", "format": "money",
+            "items": [("Now", current, "#636366"),
+                      ("After rise", current * (1 + rise / 100), "accent")]}
+
+
+def _cagr_chart(v):
+    start, end, years = v["Start value (£)"], v["End value (£)"], v["Years"]
+    if not start or not end or not years or start <= 0 or end <= 0 or years <= 0 or years > 100:
+        return None
+    rate = (end / start) ** (1 / years) - 1
+    points = [(y, start * (1 + rate) ** y) for y in
+              [i * years / 20 for i in range(21)]]
+    return {"type": "line", "y_format": "money",
+            "series": [{"points": points, "color": "accent", "label": "Value"}]}
+
+
+BODY_ABOUT = {
+    "BMI": "Body mass index — your weight relative to your height. A rough "
+           "screening number: it overstates fatness in muscular builds, which "
+           "is why the body fat calculator exists too.",
+    "BMR": "Basal metabolic rate — the calories you'd burn in a day at "
+           "complete rest. Everything you actually do sits on top of this.",
+    "TDEE & Calories": "Total daily energy expenditure — your BMR scaled by "
+                       "activity. Eat at maintenance to hold weight; the rows "
+                       "below show the usual deficit and surplus targets.",
+    "Body Fat": "Estimates body fat percentage from tape measurements using "
+                "the US Navy circumference method — no scales or calipers "
+                "needed. Measure the waist at the navel, neck under the jaw.",
+    "Ideal Weight": "The classic Devine formula's healthy weight for your "
+                    "height, with the BMI healthy range alongside for a "
+                    "second opinion.",
+    "Macros": "Splits a daily calorie target into protein, carbs and fat "
+              "grams for a chosen ratio.",
+    "Protein": "How much protein to eat per day for your goal. The single "
+               "most useful number when losing weight — it protects muscle "
+               "while the fat comes off.",
+    "Water Intake": "A daily water target from body weight, topped up for "
+                    "exercise. Roughly 35 ml per kilo, plus about a third of "
+                    "a litre per half hour of training.",
+    "One-Rep Max": "Estimates the most you could lift once, from a set you "
+                   "actually did. The percentage rows are the training loads "
+                   "programmes are written in.",
+    "Pace": "Running pace from a distance and time, with the finish times "
+            "that pace would give you over the standard race distances.",
+    "Weight Change": "How much you've lost (or gained) between two weigh-ins, "
+                     "as kilos and as a percentage of where you started.",
+}
+
+MONEY_ABOUT = {
+    "Compound Interest": "What a lump sum plus monthly contributions grows "
+                         "into. The gap between the two lines on the chart is "
+                         "the interest doing the work.",
+    "Savings Goal": "Works backwards from a target: given what you already "
+                    "have and the return you expect, the monthly amount that "
+                    "gets you there in time.",
+    "Salary Converter": "Annual salary into hourly pay and back — the quick "
+                        "way to compare a £35k graduate scheme against an "
+                        "hourly rate.",
+    "Percentage": "Three everyday percentage jobs: a percentage of a value, "
+                  "one value as a percentage of another, and percentage change.",
+    "Tip & Split": "Adds a tip to a bill and splits the total fairly between "
+                   "everyone at the table.",
+    "Discount & VAT": "Price after a percentage discount, plus the UK 20% VAT "
+                      "picture — what it costs with VAT added and the VAT "
+                      "hiding inside a VAT-inclusive price.",
+    "Loan Payment": "The fixed monthly payment on a loan or mortgage, and "
+                    "what the borrowing really costs once interest is counted.",
+    "ROI": "Return on investment — profit as a percentage of what you put in. "
+           "Add the years held and it also gives the annualised (CAGR) rate.",
+    "Pay Rise": "What a percentage pay rise is actually worth — new salary, "
+                "and the monthly difference that lands in your account "
+                "(before tax).",
+    "CAGR": "Compound annual growth rate — the single yearly rate that turns "
+            "the start value into the end value. The honest way to describe "
+            "a portfolio's performance.",
+}
+
+for _name, _text in BODY_ABOUT.items():
+    BODY_CALCULATORS[_name]["about"] = _text
+for _name, _text in MONEY_ABOUT.items():
+    MONEY_CALCULATORS[_name]["about"] = _text
+
+BODY_CALCULATORS["BMI"]["chart"] = _bmi_chart
+BODY_CALCULATORS["BMR"]["chart"] = _bmr_chart
+BODY_CALCULATORS["TDEE & Calories"]["chart"] = _tdee_chart
+BODY_CALCULATORS["Body Fat"]["chart"] = _body_fat_chart
+BODY_CALCULATORS["Ideal Weight"]["chart"] = _ideal_weight_chart
+BODY_CALCULATORS["Macros"]["chart"] = _macros_chart
+BODY_CALCULATORS["One-Rep Max"]["chart"] = _one_rep_max_chart
+BODY_CALCULATORS["Pace"]["chart"] = _pace_chart
+MONEY_CALCULATORS["Compound Interest"]["chart"] = _compound_chart
+MONEY_CALCULATORS["Savings Goal"]["chart"] = _savings_goal_chart
+MONEY_CALCULATORS["Loan Payment"]["chart"] = _loan_chart
+MONEY_CALCULATORS["ROI"]["chart"] = _roi_chart
+MONEY_CALCULATORS["Pay Rise"]["chart"] = _pay_rise_chart
+MONEY_CALCULATORS["CAGR"]["chart"] = _cagr_chart

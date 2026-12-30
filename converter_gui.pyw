@@ -74,16 +74,46 @@ MODE_FOOTERS = {
     "Money": f"{len(MONEY_CALCULATORS)} finance calculators",
 }
 
+# Each mode gets its own accent colour (Apple system colours)
+THEMES = {
+    "Engineering": ("#0a84ff", "#0060df"),   # system blue
+    "Body": ("#30d158", "#1f9d43"),          # system green
+    "Money": ("#ff9f0a", "#cc7a00"),         # system orange
+}
 
-def pill_menu(parent, variable, options, width=22, bg=FIELD):
+ENG_ABOUT = {
+    "Length": "Distances and sizes, metric and imperial, on exact definitions "
+              "(1 inch = 25.4 mm exactly).",
+    "Mass": "Weights from grams to tonnes, including imperial pounds and stone.",
+    "Pressure": "Force per unit area — tyres, weather, hydraulics. Bar and psi "
+                "are the workshop pair; pascals are the SI base.",
+    "Power": "How fast energy moves. 1 mechanical horsepower = 745.7 W; the "
+             "metric PS is a touch less.",
+    "Torque": "Turning force — wrench and engine numbers. Watch the unit: "
+              "pound-feet and newton metres are close but not equal.",
+    "Speed": "Metres per second is the SI unit; knots are nautical miles per hour.",
+    "Volume": "Liquids and capacities. UK and US gallons differ — a UK gallon "
+              "is about 20% bigger — so both are listed separately.",
+    "Energy": "Joules, the engineer's kilowatt-hour, food calories and BTU.",
+    "Force": "Newtons are kg·m/s² — the push itself, before it meets an area "
+             "and becomes pressure.",
+    "Angle": "Degrees for humans, radians for maths, revolutions for machinery.",
+    "Temperature": "The one conversion that isn't a simple ratio — Fahrenheit "
+                   "has an offset as well as a scale.",
+    PAIR_CATEGORY: "The two classic two-part answers: metres as feet and inches, "
+                   "kilograms as stone and pounds, and back again.",
+}
+
+
+def pill_menu(parent, variable, options, width=22, bg=FIELD, accent=ACCENT):
     """A flat dropdown styled as a filled pill."""
     button = tk.OptionMenu(parent, variable, *options)
-    button.config(font=LABEL_MED, bg=bg, fg=TEXT, activebackground=ACCENT,
+    button.config(font=LABEL_MED, bg=bg, fg=TEXT, activebackground=accent,
                   activeforeground="white", relief="flat", highlightthickness=0,
                   borderwidth=0, width=width, anchor="w", padx=10, pady=5,
                   cursor="hand2")
     menu = button.nametowidget(button.menuname)
-    menu.config(bg=PANEL, fg=TEXT, activebackground=ACCENT, activeforeground="white",
+    menu.config(bg=PANEL, fg=TEXT, activebackground=accent, activeforeground="white",
                 font=LABEL, relief="flat", borderwidth=0)
     return button
 
@@ -99,8 +129,11 @@ class ConverterApp(tk.Tk):
         self.bind("<Configure>", self._on_resize)
 
         self.mode = "Engineering"
+        self.accent, self.accent_press = THEMES["Engineering"]
         self.category = "Pressure"
         self.selection = "Pressure"
+        self._current_chart = None
+        self.stepper_buttons = []
         self.entries = []
         self.from_var = None
         self.to_var = None
@@ -126,8 +159,9 @@ class ConverterApp(tk.Tk):
                  anchor="w").pack(fill="x", padx=18, pady=(18, 0))
         self.mode_var = tk.StringVar(value="Engineering")
         self.mode_var.trace_add("write", lambda *_a: self.switch_mode())
-        pill_menu(bar, self.mode_var, MODES, width=24).pack(
-            fill="x", padx=14, pady=(8, 14))
+        self.mode_menu = pill_menu(bar, self.mode_var, MODES, width=24,
+                                   accent=self.accent)
+        self.mode_menu.pack(fill="x", padx=14, pady=(8, 14))
         self.rows_header = tk.Label(bar, text="CATEGORIES", font=SECTION,
                                     bg=SIDEBAR, fg=FAINT, anchor="w")
         self.rows_header.pack(fill="x", padx=18, pady=(0, 6))
@@ -149,6 +183,10 @@ class ConverterApp(tk.Tk):
                  anchor="w").pack(fill="x", pady=(2, 6))
         self.panel = tk.Frame(main, bg=PANEL)
         self.panel.pack(fill="x", ipady=6)
+        self.about_label = tk.Label(main, text="", font=SUBTITLE, bg=BG,
+                                    fg=SECONDARY, anchor="w", justify="left",
+                                    wraplength=520)
+        self.about_label.pack(fill="x", pady=(10, 0))
 
         tk.Label(main, text="RESULT", font=SECTION, bg=BG, fg=FAINT,
                  anchor="w").pack(fill="x", pady=(18, 6))
@@ -179,7 +217,8 @@ class ConverterApp(tk.Tk):
         self.places_label.pack(side="left")
         self._stepper_button(stepper, "+", 1).pack(side="left")
         self.copy_button = tk.Button(controls, text="Copy Result", font=LABEL_MED,
-                                     bg=ACCENT, fg="white", activebackground=ACCENT_PRESS,
+                                     bg=self.accent, fg="white",
+                                     activebackground=self.accent_press,
                                      activeforeground="white", relief="flat", padx=16,
                                      pady=5, cursor="hand2", command=self.copy_result)
         self.copy_button.pack(side="right")
@@ -188,12 +227,19 @@ class ConverterApp(tk.Tk):
                                     fg=FAINT, anchor="w")
         self.table_panel = tk.Frame(main, bg=PANEL)
         self.table_labels = []
+        self.chart_title = tk.Label(main, text="CHART", font=SECTION, bg=BG,
+                                    fg=FAINT, anchor="w")
+        self.chart_canvas = tk.Canvas(main, bg=PANEL, height=190,
+                                      highlightthickness=0)
+        self.chart_canvas.bind("<Configure>", lambda _e: self._draw_chart())
 
     def _stepper_button(self, parent, text, delta):
-        return tk.Button(parent, text=text, font=LABEL_MED, bg=FIELD, fg=TEXT,
-                         activebackground=ACCENT, activeforeground="white",
-                         relief="flat", width=3, cursor="hand2",
-                         command=lambda: self.change_places(delta))
+        button = tk.Button(parent, text=text, font=LABEL_MED, bg=FIELD, fg=TEXT,
+                           activebackground=self.accent, activeforeground="white",
+                           relief="flat", width=3, cursor="hand2",
+                           command=lambda: self.change_places(delta))
+        self.stepper_buttons.append(button)
+        return button
 
     # --- sidebar behaviour ----------------------------------------------------
 
@@ -223,7 +269,7 @@ class ConverterApp(tk.Tk):
     def _paint_rows(self):
         for name, row in self.rows.items():
             if name == self.selection:
-                row.config(bg=ACCENT, fg="white", font=("Segoe UI", 11, "bold"))
+                row.config(bg=self.accent, fg="white", font=("Segoe UI", 11, "bold"))
             else:
                 row.config(bg=SIDEBAR, fg=TEXT, font=SIDEBAR_FONT)
 
@@ -243,9 +289,16 @@ class ConverterApp(tk.Tk):
         if mode == self.mode:
             return
         self.mode = mode
+        self.accent, self.accent_press = THEMES[mode]
         self.selection = MODE_ITEMS[mode][0]
         if mode == "Engineering":
             self.category = self.selection
+        self.copy_button.config(bg=self.accent, activebackground=self.accent_press)
+        for button in self.stepper_buttons:
+            button.config(activebackground=self.accent)
+        self.mode_menu.config(activebackground=self.accent)
+        menu = self.mode_menu.nametowidget(self.mode_menu.menuname)
+        menu.config(activebackground=self.accent)
         self.rebuild_rows()
         self.build_panel()
 
@@ -269,7 +322,8 @@ class ConverterApp(tk.Tk):
             row=row, column=0, sticky="w", padx=(16, 8), pady=7)
         variable = tk.StringVar(value=units[default_index])
         variable.trace_add("write", lambda *_a: self.update_result())
-        pill_menu(parent, variable, units).grid(row=row, column=1, sticky="w", pady=7)
+        pill_menu(parent, variable, units, accent=self.accent).grid(
+            row=row, column=1, sticky="w", pady=7)
         return variable
 
     def build_panel(self):
@@ -285,8 +339,11 @@ class ConverterApp(tk.Tk):
         self.panel.columnconfigure(1, weight=1)
         if self.mode == "Engineering":
             self._build_engineering_panel()
+            self.about_label.config(text=ENG_ABOUT.get(self.category, ""))
         else:
             self._build_calc_panel()
+            spec = MODE_BOOKS[self.mode][self.selection]
+            self.about_label.config(text=spec.get("about", ""))
         if self.entries:
             self.entries[0].focus_set()
         self.build_table()
@@ -300,8 +357,8 @@ class ConverterApp(tk.Tk):
             self.pair_var.trace_add("write", lambda *_a: self.build_panel())
             tk.Label(self.panel, text="Conversion", font=LABEL, bg=PANEL,
                      fg=SECONDARY).grid(row=0, column=0, sticky="w", padx=(16, 8), pady=7)
-            pill_menu(self.panel, self.pair_var, list(PAIRS), width=30).grid(
-                row=0, column=1, sticky="w", pady=7)
+            pill_menu(self.panel, self.pair_var, list(PAIRS), width=30,
+                      accent=self.accent).grid(row=0, column=1, sticky="w", pady=7)
             labels, _kind = PAIRS[self.pair_var.get()]
             for i, label in enumerate(labels):
                 self.entries.append(self._entry(self.panel, i + 1, label))
@@ -310,7 +367,8 @@ class ConverterApp(tk.Tk):
             self.entries.append(self._entry(self.panel, 0, "Value"))
             self.from_var = self._picker_row(self.panel, 1, "From", units)
             swap = tk.Button(self.panel, text="⇅  Swap", font=LABEL_MED, bg=PANEL,
-                             fg=ACCENT, activebackground=FIELD, activeforeground=ACCENT,
+                             fg=self.accent, activebackground=FIELD,
+                             activeforeground=self.accent,
                              relief="flat", cursor="hand2", command=self.swap_units)
             swap.grid(row=2, column=1, sticky="w", pady=2)
             self.to_var = self._picker_row(self.panel, 3, "To", units,
@@ -375,6 +433,7 @@ class ConverterApp(tk.Tk):
 
     def _apply_table_visibility(self, zoomed):
         if self._table_visible == zoomed:
+            self._sync_chart_visibility()
             return
         self._table_visible = zoomed
         if zoomed:
@@ -386,9 +445,168 @@ class ConverterApp(tk.Tk):
             self.table_title.pack_forget()
             self.table_panel.pack_forget()
             self.result_panel.pack_configure(expand=True, fill="both")
+        self._sync_chart_visibility()
+
+    def _sync_chart_visibility(self):
+        show = bool(self._table_visible) and self._current_chart is not None
+        packed = self.chart_canvas.winfo_manager() == "pack"
+        if show and not packed:
+            self.chart_title.pack(fill="x", pady=(18, 6), before=self.controls)
+            self.chart_canvas.pack(fill="x", before=self.controls)
+            self._draw_chart()
+        elif not show and packed:
+            self.chart_title.pack_forget()
+            self.chart_canvas.pack_forget()
+
+    def _set_chart(self, chart):
+        self._current_chart = chart
+        self._sync_chart_visibility()
+        if self.chart_canvas.winfo_manager() == "pack":
+            self._draw_chart()
 
     def _fmt(self, value):
         return f"{value:.{self.places}f}"
+
+    # --- chart drawing ---------------------------------------------------------
+
+    def _chart_color(self, color):
+        return self.accent if color == "accent" else color
+
+    @staticmethod
+    def _chart_value(chart, value):
+        if chart.get("format") == "time" or chart.get("y_format") == "time":
+            seconds = int(round(value))
+            if seconds >= 3600:
+                return f"{seconds // 3600}:{(seconds % 3600) // 60:02d}:{seconds % 60:02d}"
+            return f"{seconds // 60}:{seconds % 60:02d}"
+        if chart.get("format") == "money" or chart.get("y_format") == "money":
+            if abs(value) >= 10000:
+                return f"£{value / 1000:,.1f}k"
+            return f"£{value:,.0f}"
+        return f"{value:,.0f}{chart.get('unit', '')}"
+
+    def _draw_chart(self):
+        canvas = self.chart_canvas
+        canvas.delete("all")
+        chart = self._current_chart
+        if chart is None or canvas.winfo_manager() != "pack":
+            return
+        width = max(canvas.winfo_width(), 200)
+        height = max(canvas.winfo_height(), 120)
+        if chart["type"] == "gauge":
+            self._draw_gauge(canvas, chart, width, height)
+        elif chart["type"] == "bars":
+            self._draw_bars(canvas, chart, width, height)
+        elif chart["type"] == "line":
+            self._draw_line(canvas, chart, width, height)
+
+    def _draw_gauge(self, canvas, chart, width, height):
+        lo, hi = chart["min"], chart["max"]
+        x0, x1 = 18, width - 18
+        bar_y, bar_h = 52, 26
+
+        def px(value):
+            return x0 + (value - lo) / (hi - lo) * (x1 - x0)
+
+        start = lo
+        for to, color, label in chart["segments"]:
+            canvas.create_rectangle(px(start), bar_y, px(to), bar_y + bar_h,
+                                    fill=color, outline="")
+            canvas.create_text(px(to), bar_y + bar_h + 14, text=f"{to:g}",
+                               fill=SECONDARY, font=("Segoe UI", 9))
+            if px(to) - px(start) > 64:
+                canvas.create_text((px(start) + px(to)) / 2, bar_y + bar_h + 34,
+                                   text=label, fill=SECONDARY, font=("Segoe UI", 9))
+            start = to
+        value = min(max(chart["value"], lo), hi)
+        mx = px(value)
+        canvas.create_line(mx - 7, bar_y - 16, mx + 7, bar_y - 2, fill="white", width=3)
+        canvas.create_line(mx - 7, bar_y - 2, mx + 7, bar_y - 16, fill="white", width=3)
+        canvas.create_text(mx, 16, text=f"{value:.1f}", fill=TEXT,
+                           font=("Segoe UI", 13, "bold"))
+        canvas.create_text(x0, height - 8, text="✕ = your result", fill=FAINT,
+                           font=("Segoe UI", 9), anchor="w")
+
+    def _draw_bars(self, canvas, chart, width, height):
+        items = chart["items"]
+        top, bottom = 30, height - 26
+        left, right = 14, width - 14
+        peak = max(value for _n, value, _c in items) * 1.18 or 1
+        slot = (right - left) / len(items)
+        bar_w = min(slot * 0.55, 90)
+        for i, (name, value, color) in enumerate(items):
+            cx = left + slot * i + slot / 2
+            bar_h = max((value / peak) * (bottom - top), 1)
+            canvas.create_rectangle(cx - bar_w / 2, bottom - bar_h,
+                                    cx + bar_w / 2, bottom,
+                                    fill=self._chart_color(color), outline="")
+            canvas.create_text(cx, bottom - bar_h - 12,
+                               text=self._chart_value(chart, value), fill=TEXT,
+                               font=("Segoe UI", 10, "bold"))
+            canvas.create_text(cx, bottom + 13, text=name, fill=SECONDARY,
+                               font=("Segoe UI", 9))
+        canvas.create_line(left, bottom, right, bottom, fill=FAINT)
+
+    def _draw_line(self, canvas, chart, width, height):
+        left, right, top, bottom = 58, width - 14, 16, height - 24
+        points = [p for s in chart["series"] for p in s["points"]]
+        xs = [p[0] for p in points]
+        ys = [p[1] for p in points]
+        if chart.get("hline"):
+            ys.append(chart["hline"][0])
+        if chart.get("marker"):
+            ys.append(chart["marker"][1])
+            xs.append(chart["marker"][0])
+        x_lo, x_hi = min(xs), max(xs)
+        y_lo, y_hi = min(ys), max(ys)
+        if y_lo > 0:
+            y_lo = 0
+        y_hi = y_hi * 1.08 if y_hi > 0 else y_hi + 1
+        if x_hi == x_lo:
+            x_hi = x_lo + 1
+        if y_hi == y_lo:
+            y_hi = y_lo + 1
+
+        def px(x):
+            return left + (x - x_lo) / (x_hi - x_lo) * (right - left)
+
+        def py(y):
+            return bottom - (y - y_lo) / (y_hi - y_lo) * (bottom - top)
+
+        canvas.create_line(left, top, left, bottom, fill=FAINT)
+        canvas.create_line(left, bottom, right, bottom, fill=FAINT)
+        canvas.create_text(4, py(y_hi), text=self._chart_value(chart, y_hi),
+                           fill=FAINT, font=("Segoe UI", 8), anchor="w")
+        canvas.create_text(4, py(y_lo), text=self._chart_value(chart, y_lo),
+                           fill=FAINT, font=("Segoe UI", 8), anchor="w")
+        if chart.get("hline"):
+            hy, hlabel = chart["hline"]
+            canvas.create_line(left, py(hy), right, py(hy), fill="#ff453a",
+                               dash=(5, 4), width=1.5)
+            canvas.create_text(right, py(hy) - 10, text=hlabel, fill="#ff453a",
+                               font=("Segoe UI", 9), anchor="e")
+        for series in chart["series"]:
+            coords = []
+            for x, y in series["points"]:
+                coords += [px(x), py(y)]
+            if len(coords) >= 4:
+                canvas.create_line(*coords, fill=self._chart_color(series["color"]),
+                                   width=2.5, smooth=True)
+            if series.get("label"):
+                lx, ly = series["points"][-1]
+                canvas.create_text(px(lx) - 4, py(ly) - 12, text=series["label"],
+                                   fill=self._chart_color(series["color"]),
+                                   font=("Segoe UI", 9, "bold"), anchor="e")
+        if chart.get("marker"):
+            mx, my = chart["marker"]
+            canvas.create_oval(px(mx) - 4, py(my) - 4, px(mx) + 4, py(my) + 4,
+                               fill="white", outline="")
+        if chart.get("x_label"):
+            canvas.create_text(right, height - 8, text=chart["x_label"], fill=FAINT,
+                               font=("Segoe UI", 8), anchor="e")
+        if chart.get("y_label"):
+            canvas.create_text(left + 4, 8, text=chart["y_label"], fill=FAINT,
+                               font=("Segoe UI", 8), anchor="w")
 
     def _table_texts(self, values):
         category = self.category
@@ -427,6 +645,7 @@ class ConverterApp(tk.Tk):
         if getattr(self, "_readout_size", 34) != size:
             self._readout_size = size
             self.readout.config(font=("Segoe UI Light", size))
+        self.about_label.config(wraplength=max(300, event.width - 320))
         try:
             self._apply_table_visibility(self.state() == "zoomed")
         except tk.TclError:
@@ -457,11 +676,13 @@ class ConverterApp(tk.Tk):
             self._set_readout("—")
             self.factor.config(text="Enter a number to convert.")
             self._set_table(None)
+            self._set_chart(None)
             return
         if any(v < 0 for v in values) and category != "Temperature":
             self._set_readout("—")
             self.factor.config(text="Values must be zero or more.")
             self._set_table(None)
+            self._set_chart(None)
             return
 
         if category == PAIR_CATEGORY:
@@ -469,6 +690,7 @@ class ConverterApp(tk.Tk):
             self._set_readout(text)
             self.factor.config(text=note)
             self._set_table(self._table_texts(values))
+            self._set_chart(None)
             return
 
         if category == "Temperature":
@@ -482,6 +704,22 @@ class ConverterApp(tk.Tk):
         self.result_unit = self.to_var.get()
         self._set_readout(f"{result:.{self.places}f}", self.result_unit)
         self._set_table(self._table_texts(values))
+        self._set_chart(self._engineering_chart(values[0], result))
+
+    def _engineering_chart(self, value, result):
+        """The conversion as a straight line, with the current point marked."""
+        category = self.category
+        if category == "Temperature":
+            x0, x1 = -20.0, 120.0
+            points = [(x, convert_temperature(x, self.from_var.get(), self.to_var.get()))
+                      for x in (x0, x1)]
+        else:
+            x1 = max(value * 2, 10.0)
+            points = [(0.0, 0.0), (x1, convert(x1, category,
+                                               self.from_var.get(), self.to_var.get()))]
+        return {"type": "line", "marker": (value, result),
+                "x_label": self.from_var.get(), "y_label": self.to_var.get(),
+                "series": [{"points": points, "color": "accent", "label": ""}]}
 
     def _update_calc(self):
         spec = MODE_BOOKS[self.mode][self.selection]
@@ -505,6 +743,7 @@ class ConverterApp(tk.Tk):
             self._set_readout("—")
             self.factor.config(text="Fill in the fields to calculate.")
             self._set_table(None)
+            self._set_chart(None)
             return
         try:
             result = spec["compute"](values, self._fmt)
@@ -514,11 +753,19 @@ class ConverterApp(tk.Tk):
             self._set_readout("—")
             self.factor.config(text="Check the inputs.")
             self._set_table(None)
+            self._set_chart(None)
             return
         headline, unit, rows, note = result
         self._set_readout(headline, unit)
         self.factor.config(text=note)
         self._set_table(rows)
+        chart = None
+        if "chart" in spec:
+            try:
+                chart = spec["chart"](values)
+            except (ValueError, ZeroDivisionError, OverflowError, KeyError, TypeError):
+                chart = None
+        self._set_chart(chart)
 
     def _pair_result(self, values):
         kind = PAIRS[self.pair_var.get()][1]

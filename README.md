@@ -26,9 +26,15 @@ tip & split, discount & VAT, loan payment, ROI, pay rise, CAGR.
 
 The Body and Money selections were picked from Omni Calculator's health and
 finance catalogues (the ones relevant to training, weight loss and personal
-finance) and implemented from the standard published formulas. The table
-under the result — every unit, or a calculator's breakdown — only appears
-when the window is maximised.
+finance) and implemented from the standard published formulas.
+
+Each mode has its own colour theme — blue for Engineering, green for Body,
+orange for Money. Every item carries a short summary of what it does, and
+most calculators have a chart: a category gauge for BMI and body fat, a
+growth curve for compound interest and savings goals, comparison bars for
+TDEE, macros, one-rep max training loads and more. The table under the
+result — every unit, or a calculator's breakdown — and the charts only
+appear when the window is maximised.
 
 All unit factors use the exact international definitions (1 inch = 0.0254 m,
 1 pound = 0.45359237 kg, 1 stone = 14 lb, 1 mile = 1609.344 m).
