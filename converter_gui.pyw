@@ -1,13 +1,23 @@
 """Unit Converter - GUI version (engineering edition).
 
-An Apple-style dark interface over conversion_functions.py: a sidebar of
-categories, grouped inset panels, and a readout that updates live the
-instant a digit is typed or a unit changes. Plain tk widgets only, so
-the theme renders identically on Windows.
+An Apple-style dark interface with three modes, switched from the menu
+under the title:
+
+- Engineering: the unit converter (12 categories, exact SI factors)
+- Body: health & fitness calculators (BMI, BMR, TDEE, body fat, macros,
+  protein, water, one-rep max, pace, ...) picked from Omni Calculator
+- Money: finance calculators (compound interest, savings goal, salary,
+  loan, ROI, pay rise, CAGR, ...) picked from Omni Calculator
+
+Results update live as you type. The table under the result (all units,
+or a calculator's breakdown) only appears when the window is maximised,
+so the normal window stays compact. Plain tk widgets only, so the theme
+renders identically on Windows.
 """
 
 import tkinter as tk
 
+from calculators import BODY_CALCULATORS, MONEY_CALCULATORS
 from conversion_functions import (
     TEMPERATURE_UNITS,
     UNITS,
@@ -51,11 +61,24 @@ PAIRS = {
 
 CATEGORIES = list(UNITS) + ["Temperature", PAIR_CATEGORY]
 
+MODES = ["Engineering", "Body", "Money"]
+MODE_ITEMS = {
+    "Engineering": CATEGORIES,
+    "Body": list(BODY_CALCULATORS),
+    "Money": list(MONEY_CALCULATORS),
+}
+MODE_BOOKS = {"Body": BODY_CALCULATORS, "Money": MONEY_CALCULATORS}
+MODE_FOOTERS = {
+    "Engineering": None,  # built from the unit tables
+    "Body": f"{len(BODY_CALCULATORS)} health & fitness calculators",
+    "Money": f"{len(MONEY_CALCULATORS)} finance calculators",
+}
 
-def pill_menu(parent, variable, options, width=22):
+
+def pill_menu(parent, variable, options, width=22, bg=FIELD):
     """A flat dropdown styled as a filled pill."""
     button = tk.OptionMenu(parent, variable, *options)
-    button.config(font=LABEL_MED, bg=FIELD, fg=TEXT, activebackground=ACCENT,
+    button.config(font=LABEL_MED, bg=bg, fg=TEXT, activebackground=ACCENT,
                   activeforeground="white", relief="flat", highlightthickness=0,
                   borderwidth=0, width=width, anchor="w", padx=10, pady=5,
                   cursor="hand2")
@@ -75,17 +98,23 @@ class ConverterApp(tk.Tk):
         self.minsize(720, 520)
         self.bind("<Configure>", self._on_resize)
 
+        self.mode = "Engineering"
         self.category = "Pressure"
+        self.selection = "Pressure"
         self.entries = []
         self.from_var = None
         self.to_var = None
         self.pair_var = None
+        self.calc_widgets = []
         self.result_unit = ""
         self.places = 4
+        self._table_visible = None
 
         self._build_sidebar()
         self._build_main()
+        self.rebuild_rows()
         self.build_panel()
+        self._apply_table_visibility(False)
 
     # --- layout -------------------------------------------------------------
 
@@ -95,29 +124,26 @@ class ConverterApp(tk.Tk):
         bar.pack_propagate(False)
         tk.Label(bar, text="Converter", font=TITLE, bg=SIDEBAR, fg=TEXT,
                  anchor="w").pack(fill="x", padx=18, pady=(18, 0))
-        tk.Label(bar, text="Engineering Edition", font=SUBTITLE, bg=SIDEBAR,
-                 fg=SECONDARY, anchor="w").pack(fill="x", padx=18, pady=(0, 16))
-        tk.Label(bar, text="CATEGORIES", font=SECTION, bg=SIDEBAR, fg=FAINT,
-                 anchor="w").pack(fill="x", padx=18, pady=(0, 6))
-        self.rows = {}
-        for name in CATEGORIES:
-            row = tk.Label(bar, text=name, font=SIDEBAR_FONT, bg=SIDEBAR, fg=TEXT,
-                           anchor="w", padx=12, pady=6, cursor="hand2")
-            row.pack(fill="x", padx=8, pady=1)
-            row.bind("<ButtonPress-1>", lambda _e, n=name: self._press_row(n))
-            row.bind("<ButtonRelease-1>", lambda _e, n=name: self.select_category(n))
-            self.rows[name] = row
-        self._paint_rows()
+        self.mode_var = tk.StringVar(value="Engineering")
+        self.mode_var.trace_add("write", lambda *_a: self.switch_mode())
+        pill_menu(bar, self.mode_var, MODES, width=24).pack(
+            fill="x", padx=14, pady=(8, 14))
+        self.rows_header = tk.Label(bar, text="CATEGORIES", font=SECTION,
+                                    bg=SIDEBAR, fg=FAINT, anchor="w")
+        self.rows_header.pack(fill="x", padx=18, pady=(0, 6))
+        self.rows_frame = tk.Frame(bar, bg=SIDEBAR)
+        self.rows_frame.pack(fill="x")
         tk.Frame(bar, bg=SIDEBAR).pack(fill="both", expand=True)
-        total_units = sum(len(v) for v in UNITS.values())
-        tk.Label(bar, text=f"{total_units} units · {len(CATEGORIES)} categories\n"
-                           "Exact SI conversion factors",
-                 font=("Segoe UI", 9), bg=SIDEBAR, fg=FAINT, justify="left",
-                 anchor="w").pack(fill="x", padx=18, pady=(0, 14))
+        self.footer_label = tk.Label(bar, text="", font=("Segoe UI", 9),
+                                     bg=SIDEBAR, fg=FAINT, justify="left",
+                                     anchor="w")
+        self.footer_label.pack(fill="x", padx=18, pady=(0, 14))
+        self.rows = {}
 
     def _build_main(self):
         main = tk.Frame(self, bg=BG)
         main.pack(side="left", fill="both", expand=True, padx=22, pady=18)
+        self.main = main
 
         tk.Label(main, text="CONVERT", font=SECTION, bg=BG, fg=FAINT,
                  anchor="w").pack(fill="x", pady=(2, 6))
@@ -126,9 +152,9 @@ class ConverterApp(tk.Tk):
 
         tk.Label(main, text="RESULT", font=SECTION, bg=BG, fg=FAINT,
                  anchor="w").pack(fill="x", pady=(18, 6))
-        result_panel = tk.Frame(main, bg=PANEL)
-        result_panel.pack(fill="x", ipady=8)
-        readout_row = tk.Frame(result_panel, bg=PANEL)
+        self.result_panel = tk.Frame(main, bg=PANEL)
+        self.result_panel.pack(fill="x", ipady=8)
+        readout_row = tk.Frame(self.result_panel, bg=PANEL)
         readout_row.pack(fill="x", padx=16)
         self.readout = tk.Label(readout_row, text="—", font=READOUT, bg=PANEL,
                                 fg=TEXT, anchor="e")
@@ -136,12 +162,13 @@ class ConverterApp(tk.Tk):
         self.readout_unit_label = tk.Label(readout_row, text="", font=READOUT_UNIT,
                                             bg=PANEL, fg=SECONDARY, anchor="w")
         self.readout_unit_label.pack(side="left", padx=(8, 0))
-        self.factor = tk.Label(result_panel, text="", font=SUBTITLE, bg=PANEL,
+        self.factor = tk.Label(self.result_panel, text="", font=SUBTITLE, bg=PANEL,
                                fg=FAINT, anchor="w")
         self.factor.pack(fill="x", padx=16, pady=(2, 0))
 
         controls = tk.Frame(main, bg=BG)
         controls.pack(side="bottom", fill="x", pady=(12, 0))
+        self.controls = controls
         tk.Label(controls, text="Decimal places", font=LABEL, bg=BG,
                  fg=SECONDARY).pack(side="left")
         stepper = tk.Frame(controls, bg=FIELD)
@@ -157,11 +184,9 @@ class ConverterApp(tk.Tk):
                                      pady=5, cursor="hand2", command=self.copy_result)
         self.copy_button.pack(side="right")
 
-        # All-units table: fills whatever space a larger window offers
-        tk.Label(main, text="ALL UNITS", font=SECTION, bg=BG, fg=FAINT,
-                 anchor="w").pack(fill="x", pady=(18, 6))
+        self.table_title = tk.Label(main, text="ALL UNITS", font=SECTION, bg=BG,
+                                    fg=FAINT, anchor="w")
         self.table_panel = tk.Frame(main, bg=PANEL)
-        self.table_panel.pack(fill="both", expand=True, ipady=6)
         self.table_labels = []
 
     def _stepper_button(self, parent, text, delta):
@@ -172,30 +197,68 @@ class ConverterApp(tk.Tk):
 
     # --- sidebar behaviour ----------------------------------------------------
 
+    def rebuild_rows(self):
+        for widget in self.rows_frame.winfo_children():
+            widget.destroy()
+        self.rows = {}
+        for name in MODE_ITEMS[self.mode]:
+            row = tk.Label(self.rows_frame, text=name, font=SIDEBAR_FONT,
+                           bg=SIDEBAR, fg=TEXT, anchor="w", padx=12, pady=6,
+                           cursor="hand2")
+            row.pack(fill="x", padx=8, pady=1)
+            row.bind("<ButtonPress-1>", lambda _e, n=name: self._press_row(n))
+            row.bind("<ButtonRelease-1>", lambda _e, n=name: self.select_item(n))
+            self.rows[name] = row
+        self._paint_rows()
+        self.rows_header.config(
+            text="CATEGORIES" if self.mode == "Engineering" else "CALCULATORS")
+        if self.mode == "Engineering":
+            total_units = sum(len(v) for v in UNITS.values())
+            footer = f"{total_units} units · {len(CATEGORIES)} categories\n" \
+                     "Exact SI conversion factors"
+        else:
+            footer = MODE_FOOTERS[self.mode] + "\nPicked from Omni Calculator"
+        self.footer_label.config(text=footer)
+
     def _paint_rows(self):
         for name, row in self.rows.items():
-            if name == self.category:
+            if name == self.selection:
                 row.config(bg=ACCENT, fg="white", font=("Segoe UI", 11, "bold"))
             else:
                 row.config(bg=SIDEBAR, fg=TEXT, font=SIDEBAR_FONT)
 
     def _press_row(self, name):
-        if name != self.category:
+        if name != self.selection:
             self.rows[name].config(bg=FIELD)
 
-    def select_category(self, name):
-        self.category = name
+    def select_item(self, name):
+        self.selection = name
+        if self.mode == "Engineering":
+            self.category = name
         self._paint_rows()
         self.build_panel()
 
-    # --- conversion panel -----------------------------------------------------
+    def switch_mode(self):
+        mode = self.mode_var.get()
+        if mode == self.mode:
+            return
+        self.mode = mode
+        self.selection = MODE_ITEMS[mode][0]
+        if mode == "Engineering":
+            self.category = self.selection
+        self.rebuild_rows()
+        self.build_panel()
 
-    def _entry(self, parent, row, label):
+    # --- panels ---------------------------------------------------------------
+
+    def _entry(self, parent, row, label, default=""):
         tk.Label(parent, text=label, font=LABEL, bg=PANEL, fg=SECONDARY).grid(
             row=row, column=0, sticky="w", padx=(16, 8), pady=7)
         entry = tk.Entry(parent, font=INPUT, bg=FIELD, fg=TEXT, width=14,
                          insertbackground="white", relief="flat")
         entry.grid(row=row, column=1, sticky="ew", pady=7, padx=(0, 16))
+        if default:
+            entry.insert(0, default)
         entry.bind("<KeyRelease>", lambda _e: self.update_result())
         entry.bind("<Return>", lambda _e: self.update_result())
         entry.bind("<Escape>", lambda _e: (entry.delete(0, "end"), self.update_result()))
@@ -210,17 +273,27 @@ class ConverterApp(tk.Tk):
         return variable
 
     def build_panel(self):
-        previous_pair = self.pair_var.get() if self.pair_var is not None else None
         for widget in self.panel.winfo_children():
             widget.destroy()
         self.entries = []
+        self.calc_widgets = []
         self.from_var = None
         self.to_var = None
+        previous_pair = self.pair_var.get() if self.pair_var is not None else None
         self.pair_var = None
         self._previous_pair = previous_pair
         self.panel.columnconfigure(1, weight=1)
-        category = self.category
+        if self.mode == "Engineering":
+            self._build_engineering_panel()
+        else:
+            self._build_calc_panel()
+        if self.entries:
+            self.entries[0].focus_set()
+        self.build_table()
+        self.update_result()
 
+    def _build_engineering_panel(self):
+        category = self.category
         if category == PAIR_CATEGORY:
             current = self._previous_pair or list(PAIRS)[0]
             self.pair_var = tk.StringVar(value=current)
@@ -242,10 +315,20 @@ class ConverterApp(tk.Tk):
             swap.grid(row=2, column=1, sticky="w", pady=2)
             self.to_var = self._picker_row(self.panel, 3, "To", units,
                                            default_index=1 if len(units) > 1 else 0)
-        if self.entries:
-            self.entries[0].focus_set()
-        self.build_table()
-        self.update_result()
+
+    def _build_calc_panel(self):
+        spec = MODE_BOOKS[self.mode][self.selection]
+        for i, field in enumerate(spec["fields"]):
+            if field["type"] == "choice":
+                variable = self._picker_row(
+                    self.panel, i, field["label"], field["options"],
+                    default_index=field["options"].index(field["default"]))
+                self.calc_widgets.append((field, variable))
+            else:
+                label = field["label"] + (" (optional)" if field["optional"] else "")
+                entry = self._entry(self.panel, i, label, field["default"])
+                self.calc_widgets.append((field, entry))
+                self.entries.append(entry)
 
     def swap_units(self):
         from_value, to_value = self.from_var.get(), self.to_var.get()
@@ -253,9 +336,11 @@ class ConverterApp(tk.Tk):
         self.to_var.set(from_value)
         self.update_result()
 
-    # --- all-units table --------------------------------------------------------
+    # --- table (only visible when maximised) -----------------------------------
 
     def _table_names(self):
+        if self.mode != "Engineering":
+            return list(MODE_BOOKS[self.mode][self.selection]["rows"])
         category = self.category
         if category == PAIR_CATEGORY:
             kind = PAIRS[self.pair_var.get()][1]
@@ -275,6 +360,8 @@ class ConverterApp(tk.Tk):
         self.table_labels = []
         self.table_panel.columnconfigure(1, weight=1)
         self.table_panel.columnconfigure(3, weight=1)
+        self.table_title.config(
+            text="ALL UNITS" if self.mode == "Engineering" else "BREAKDOWN")
         for i, name in enumerate(self._table_names()):
             row, col = divmod(i, 2)
             tk.Label(self.table_panel, text=name, font=LABEL, bg=PANEL,
@@ -285,6 +372,20 @@ class ConverterApp(tk.Tk):
             value.grid(row=row, column=col * 2 + 1, sticky="e",
                        padx=(0, 16 if col == 1 else 8), pady=4)
             self.table_labels.append(value)
+
+    def _apply_table_visibility(self, zoomed):
+        if self._table_visible == zoomed:
+            return
+        self._table_visible = zoomed
+        if zoomed:
+            self.result_panel.pack_configure(expand=False, fill="x")
+            self.table_title.pack(fill="x", pady=(18, 6), before=self.controls)
+            self.table_panel.pack(fill="both", expand=True, ipady=6,
+                                  before=self.controls)
+        else:
+            self.table_title.pack_forget()
+            self.table_panel.pack_forget()
+            self.result_panel.pack_configure(expand=True, fill="both")
 
     def _fmt(self, value):
         return f"{value:.{self.places}f}"
@@ -315,13 +416,7 @@ class ConverterApp(tk.Tk):
         return [self._fmt(convert(values[0], category, self.from_var.get(), unit))
                 for unit in UNITS[category]]
 
-    def _update_table(self, values):
-        texts = None
-        if values is not None:
-            try:
-                texts = self._table_texts(values)
-            except (tk.TclError, KeyError, TypeError):
-                texts = None
+    def _set_table(self, texts):
         for i, label in enumerate(self.table_labels):
             label.config(text=texts[i] if texts and i < len(texts) else "—")
 
@@ -332,6 +427,10 @@ class ConverterApp(tk.Tk):
         if getattr(self, "_readout_size", 34) != size:
             self._readout_size = size
             self.readout.config(font=("Segoe UI Light", size))
+        try:
+            self._apply_table_visibility(self.state() == "zoomed")
+        except tk.TclError:
+            pass
 
     # --- results --------------------------------------------------------------
 
@@ -345,25 +444,31 @@ class ConverterApp(tk.Tk):
         self.readout_unit_label.config(text=unit)
 
     def update_result(self):
+        if self.mode == "Engineering":
+            self._update_engineering()
+        else:
+            self._update_calc()
+
+    def _update_engineering(self):
         category = self.category
         try:
             values = [float(entry.get()) for entry in self.entries]
         except (ValueError, tk.TclError):
             self._set_readout("—")
             self.factor.config(text="Enter a number to convert.")
-            self._update_table(None)
+            self._set_table(None)
             return
         if any(v < 0 for v in values) and category != "Temperature":
             self._set_readout("—")
             self.factor.config(text="Values must be zero or more.")
-            self._update_table(None)
+            self._set_table(None)
             return
 
         if category == PAIR_CATEGORY:
             text, note = self._pair_result(values)
             self._set_readout(text)
             self.factor.config(text=note)
-            self._update_table(values)
+            self._set_table(self._table_texts(values))
             return
 
         if category == "Temperature":
@@ -376,7 +481,44 @@ class ConverterApp(tk.Tk):
         self.factor.config(text=note)
         self.result_unit = self.to_var.get()
         self._set_readout(f"{result:.{self.places}f}", self.result_unit)
-        self._update_table(values)
+        self._set_table(self._table_texts(values))
+
+    def _update_calc(self):
+        spec = MODE_BOOKS[self.mode][self.selection]
+        values = {}
+        valid = True
+        for field, widget in self.calc_widgets:
+            if field["type"] == "choice":
+                values[field["label"]] = widget.get()
+            else:
+                text = widget.get().strip()
+                if not text:
+                    values[field["label"]] = None
+                    if not field["optional"]:
+                        valid = False
+                else:
+                    try:
+                        values[field["label"]] = float(text)
+                    except ValueError:
+                        valid = False
+        if not valid:
+            self._set_readout("—")
+            self.factor.config(text="Fill in the fields to calculate.")
+            self._set_table(None)
+            return
+        try:
+            result = spec["compute"](values, self._fmt)
+        except (ValueError, ZeroDivisionError, OverflowError, KeyError, TypeError):
+            result = None
+        if result is None:
+            self._set_readout("—")
+            self.factor.config(text="Check the inputs.")
+            self._set_table(None)
+            return
+        headline, unit, rows, note = result
+        self._set_readout(headline, unit)
+        self.factor.config(text=note)
+        self._set_table(rows)
 
     def _pair_result(self, values):
         kind = PAIRS[self.pair_var.get()][1]

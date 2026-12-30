@@ -1,7 +1,9 @@
-# Weight Converter — Engineering Edition
+# Weight Converter — Engineering, Body & Money
 
-A unit converter that started life in 2022 as metres/feet and kilograms/stone,
-now covering the units an engineer actually reaches for:
+A converter and calculator app that started life in 2022 as metres/feet and
+kilograms/stone. A mode menu under the title switches between three books:
+
+**Engineering** — the unit converter:
 
 - **Length** — mm, cm, m, km, inches, feet, yards, miles
 - **Mass** — g, kg, tonnes, ounces, pounds, stone
@@ -16,18 +18,30 @@ now covering the units an engineer actually reaches for:
 - **Temperature** — °C, °F, kelvin
 - **Classic pairs** — metres ↔ feet/inches, kilograms ↔ stone/pounds
 
-All factors use the exact international definitions (1 inch = 0.0254 m,
+**Body** — BMI, BMR, TDEE & calories, body fat (US Navy), ideal weight,
+macros, protein, water intake, one-rep max, pace, weight change.
+
+**Money** — compound interest, savings goal, salary converter, percentage,
+tip & split, discount & VAT, loan payment, ROI, pay rise, CAGR.
+
+The Body and Money selections were picked from Omni Calculator's health and
+finance catalogues (the ones relevant to training, weight loss and personal
+finance) and implemented from the standard published formulas. The table
+under the result — every unit, or a calculator's breakdown — only appears
+when the window is maximised.
+
+All unit factors use the exact international definitions (1 inch = 0.0254 m,
 1 pound = 0.45359237 kg, 1 stone = 14 lb, 1 mile = 1609.344 m).
 
 ## Files
 
 - `conversion_functions.py` — the unit tables and conversion maths
-- `converter.py` — console version: pick a category and units from the menus
-- `converter_gui.pyw` — GUI version: Apple-style dark interface with a category
-  sidebar, grouped panels, instant live results, a live table of the value in
-  every unit of the category, adjustable precision, swap button, copy result,
-  and the exact conversion factor shown under the result. The window resizes
-  and maximises; the result and table grow to fill the space
+- `calculators.py` — the Body and Money calculators and their formulas
+- `converter.py` — console version of the unit converter
+- `converter_gui.pyw` — GUI version: Apple-style dark interface, mode menu
+  (Engineering / Body / Money), sidebar, grouped panels, instant live results,
+  adjustable precision, swap button, copy result, and the conversion factor or
+  formula shown under the result
 
 ## Running it
 
