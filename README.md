@@ -71,7 +71,11 @@ GUI: double-click `converter_gui.pyw` — the `.pyw` extension runs it with
 pythonw, so no console window opens alongside it. From a terminal:
 `pyw converter_gui.pyw`
 
-The converter and calculators are pure Python standard library. The charts
-are drawn with matplotlib (`py -m pip install matplotlib`); without it the
-app still runs in full, the chart area simply shows the install command
-instead of a chart.
+The interface is built with CustomTkinter and the charts with matplotlib:
+
+py -m pip install customtkinter matplotlib
+
+Without CustomTkinter the app opens a small window showing that command;
+without matplotlib everything works except the charts. Charts are rendered
+offscreen and shown as images, with a hover readout on the line charts.
+All conversion and calculator maths is plain standard-library Python.

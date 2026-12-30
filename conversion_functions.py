@@ -126,8 +126,8 @@ def metres_to_feet_inches(metres):
 
 
 def feet_inches_to_metres(feet, inches):
-    """Convert feet and inches to metres, rounded to 2 decimal places."""
-    return round((feet * INCHES_PER_FOOT + inches) * METRES_PER_INCH, 2)
+    """Convert feet and inches to metres (full precision; display rounds)."""
+    return (feet * INCHES_PER_FOOT + inches) * METRES_PER_INCH
 
 
 def kilograms_to_stone_pounds(kilograms):
@@ -142,5 +142,5 @@ def kilograms_to_stone_pounds(kilograms):
 
 
 def stone_pounds_to_kilograms(stone, pounds):
-    """Convert stone and pounds to kilograms, rounded to 2 decimal places."""
-    return round((stone * POUNDS_PER_STONE + pounds) * KILOGRAMS_PER_POUND, 2)
+    """Convert stone and pounds to kilograms (full precision; display rounds)."""
+    return (stone * POUNDS_PER_STONE + pounds) * KILOGRAMS_PER_POUND
