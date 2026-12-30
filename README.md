@@ -80,10 +80,12 @@ All unit factors use the exact international definitions (1 inch = 0.0254 m,
 ## Files
 
 - `conversion_functions.py` — the unit tables and conversion maths
-- `calculators.py` — the Body and Money calculators and their formulas
+- `calculators.py` — the calculators for Body, Money, Date & Time, Sport,
+  Kitchen, Maths and Workshop, and their formulas
 - `converter.py` — console version of the unit converter
 - `converter_gui.pyw` — GUI version: Apple-style dark interface, mode menu
-  (Engineering / Body / Money), sidebar, grouped panels, instant live results,
+  (Engineering / Body / Money / Date / Sport / Kitchen / Maths / Workshop),
+  sidebar, grouped panels, instant live results,
   adjustable precision, swap button, copy result, and the conversion factor or
   formula shown under the result
 

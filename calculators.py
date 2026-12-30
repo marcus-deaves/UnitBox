@@ -320,9 +320,11 @@ def _savings_goal(v, fmt):
     target = v["Target (£)"]
     current = v["Already saved (£)"] or 0
     rate, years = v["Annual return (%)"], v["Years"]
-    if target <= 0 or years <= 0:
+    if not target or not years or rate is None or target <= 0 or years <= 0:
         return None
     i, n = rate / 100 / 12, int(years * 12)
+    if n <= 0 or rate <= -100:
+        return None
     grown = current * (1 + i) ** n
     if i == 0:
         monthly = (target - grown) / n
@@ -397,9 +399,11 @@ def _discount_vat(v, fmt):
 
 def _loan(v, fmt):
     amount, rate, years = v["Loan amount (£)"], v["Annual rate (%)"], v["Years"]
-    if amount <= 0 or years <= 0:
+    if not amount or not years or rate is None or amount <= 0 or years <= 0:
         return None
     i, n = rate / 100 / 12, int(years * 12)
+    if n <= 0 or rate <= -100:
+        return None
     if i == 0:
         monthly = amount / n
     else:
@@ -631,7 +635,11 @@ def _compound_chart(v):
         return None
     i = rate / 100 / 12
     balance_pts, contrib_pts = [], []
-    for month in range(0, int(years * 12) + 1, 6):
+    total_months = int(years * 12)
+    months = list(range(0, total_months + 1, 6))
+    if months[-1] != total_months:
+        months.append(total_months)  # never drop the final point
+    for month in months:
         if i == 0:
             balance = principal + monthly * month
         else:
@@ -655,7 +663,11 @@ def _savings_goal_chart(v):
     monthly = float(result[0].replace("£", "").replace(",", ""))
     i = rate / 100 / 12
     points = []
-    for month in range(0, int(years * 12) + 1, 3):
+    total_months = int(years * 12)
+    months = list(range(0, total_months + 1, 3))
+    if months[-1] != total_months:
+        months.append(total_months)  # never drop the final point
+    for month in months:
         if i == 0:
             balance = current + monthly * month
         else:
@@ -707,6 +719,13 @@ def _cagr_chart(v):
               [i * years / 20 for i in range(21)]]
     return {"type": "line", "y_format": "money",
             "series": [{"points": points, "color": "accent", "label": "Value"}]}
+
+
+# wired here, after the chart functions exist (the spec dicts above are
+# built before these functions are defined)
+MONEY_CALCULATORS["ROI"]["chart"] = _roi_chart
+MONEY_CALCULATORS["Pay Rise"]["chart"] = _pay_rise_chart
+MONEY_CALCULATORS["CAGR"]["chart"] = _cagr_chart
 
 
 BODY_ABOUT = {
@@ -1042,8 +1061,7 @@ def _oven_temp(v, fmt):
     elif source == "Fahrenheit (°F)":
         celsius = (value - 32) * 5 / 9
     else:
-        celsius = 250 / 25 * value + 115 if value <= 9 else None
-        if celsius is None:
+        if not 0.5 <= value <= 10:
             return None
         # Gas mark to Celsius via the standard table anchor: GM1 = 140°C
         celsius = 140 + (value - 1) * 15.6
@@ -1180,7 +1198,8 @@ def _fraction(v, fmt):
         return None
     g = math.gcd(int(top), int(bottom)) if float(top).is_integer() and float(bottom).is_integer() else 1
     t, b = top / g, bottom / g
-    whole = int(t // b) if abs(t) >= abs(b) and b != 0 else 0
+    # trunc, not floor: -5/2 is -2 1/2, not -3 1/2
+    whole = math.trunc(t / b) if abs(t) >= abs(b) and b != 0 else 0
     rem = t - whole * b
     mixed = f"{whole} {abs(rem):.4g}/{b:.4g}" if whole else f"{t:.4g}/{b:.4g}"
     rows = [f"{t:.4g}/{b:.4g}", f"{top / bottom:.6g}", f"{top / bottom * 100:.4g}%",
@@ -1408,7 +1427,7 @@ def _rule_of_72(v, fmt):
 
 def _inflation(v, fmt):
     amount, rate, years = v["Amount (£)"], v["Inflation (%)"], v["Years"]
-    if not amount or rate is None or not years or years <= 0:
+    if not amount or rate is None or not years or years <= 0 or rate <= -100:
         return None
     future_cost = amount * (1 + rate / 100) ** years
     cash_value = amount / (1 + rate / 100) ** years
@@ -1471,18 +1490,6 @@ def date_field(label, default="today", optional=False):
             "optional": optional}
 
 
-def _weekday_count(start, end):
-    """Weekdays (Mon-Fri) in the inclusive range start..end, start <= end."""
-    days = (end - start).days + 1
-    weeks, rem = divmod(days, 7)
-    count = weeks * 5
-    first = start + _dt.timedelta(days=weeks * 7)
-    for i in range(rem):
-        if (first + _dt.timedelta(days=i)).weekday() < 5:
-            count += 1
-    return count
-
-
 def _days_between(v, fmt):
     start, end = v["From"], v["To"]
     if start is None or end is None:
@@ -1490,12 +1497,7 @@ def _days_between(v, fmt):
     if end < start:
         start, end = end, start
     total = (end - start).days
-    weekdays = _weekday_count(start, end) - (1 if end.weekday() < 5 else 0) \
-        if total else 0
-    # weekdays strictly between-exclusive of the end date reads better as
-    # "working days in the span"; keep it simple: count Mon-Fri days in
-    # [start, end)
-    weekdays = 0
+    # count Mon-Fri days in [start, end)
     weeks, rem = divmod(total, 7)
     weekdays = weeks * 5
     for i in range(rem):
@@ -1539,12 +1541,17 @@ def _age(v, fmt):
         _dt.date(dob.year + years, 2, 28)
     months = 0
     cursor = anchor
+    anchor_day = anchor.day
     while True:
         year = cursor.year + (cursor.month // 12)
         month = cursor.month % 12 + 1
         try:
-            nxt = _dt.date(year, month, min(cursor.day, 28)) \
-                if cursor.day > 28 else _dt.date(year, month, cursor.day)
+            # clamp to the target month's real length (29/30/31), anchored
+            # on the original day every step — clamping to 28 and keeping
+            # the clamped day skews the remaining-days count
+            import calendar as _cal
+            nxt = _dt.date(year, month,
+                           min(anchor_day, _cal.monthrange(year, month)[1]))
         except ValueError:
             break
         if nxt <= on:
@@ -1644,6 +1651,8 @@ def _mortgage(v, fmt):
     loan = price - deposit
     i = rate / 100 / 12
     n = int(years * 12)
+    if n <= 0 or rate <= -100:
+        return None
     monthly = loan / n if i == 0 else loan * i / (1 - (1 + i) ** -n)
     total = monthly * n
     return (f"£{monthly:,.2f}", "per month",
@@ -2033,7 +2042,7 @@ FORMULAS = {
     "Protein": "{Weight (kg)} kg × the {Goal} protein rate",
     "Water Intake": "35 ml × {Weight (kg)} kg, + 0.35 L per 30 min of exercise",
     "One-Rep Max": "Epley: {Weight lifted (kg)} × (1 + {Reps} ÷ 30)",
-    "Weight Change": "{Current weight (kg)} − {Start weight (kg)} kg",
+    "Weight Change": "{Start weight (kg)} − {Current weight (kg)} kg",
     "Compound Interest": "Balance = £{Starting amount (£)} grown monthly at {Annual return (%)}% over {Years} years",
     "Savings Goal": "Monthly payment to reach £{Target (£)} in {Years} years at {Annual return (%)}%",
     "Salary Converter": "Annual = hourly × {Hours per week} h/week × 52 weeks",
@@ -2083,25 +2092,27 @@ FORMULAS = {
 
 # Fields that get a what-if slider under their entry: (calculator, field)
 SLIDERS = {
-    ("Compound Interest", "Annual return (%)"): (0, 20),
-    ("Compound Interest", "Years"): (1, 40),
-    ("Savings Goal", "Annual return (%)"): (0, 20),
-    ("Savings Goal", "Years"): (1, 40),
-    ("Loan Payment", "Annual rate (%)"): (0, 20),
-    ("Loan Payment", "Years"): (1, 40),
-    ("Mortgage", "Annual rate (%)"): (0, 15),
-    ("Mortgage", "Years"): (5, 40),
-    ("BMI", "Weight (kg)"): (30, 200),
-    ("BMI", "Height (cm)"): (120, 220),
-    ("Macros", "Daily calories (kcal)"): (1000, 5000),
-    ("Protein", "Weight (kg)"): (30, 200),
-    ("Water Intake", "Weight (kg)"): (30, 200),
-    ("Inflation", "Inflation (%)"): (0, 20),
-    ("Inflation", "Years"): (1, 50),
-    ("Rule of 72", "Annual return (%)"): (1, 30),
-    ("Pay Rise", "Rise (%)"): (0, 30),
-    ("Discount & VAT", "Discount (%)"): (0, 90),
-    ("Tip & Split", "Tip (%)"): (0, 40),
-    ("VAT", "Rate (%)"): (0, 30),
-    ("CAGR", "Years"): (1, 40),
+    # (calculator, field) -> (min, max, step): steps keep dragged values
+    # clean (whole years, quarter-point rates) instead of 200-step mush
+    ("Compound Interest", "Annual return (%)"): (0, 20, 0.25),
+    ("Compound Interest", "Years"): (1, 40, 1),
+    ("Savings Goal", "Annual return (%)"): (0, 20, 0.25),
+    ("Savings Goal", "Years"): (1, 40, 1),
+    ("Loan Payment", "Annual rate (%)"): (0, 20, 0.25),
+    ("Loan Payment", "Years"): (1, 40, 1),
+    ("Mortgage", "Annual rate (%)"): (0, 15, 0.25),
+    ("Mortgage", "Years"): (5, 40, 1),
+    ("BMI", "Weight (kg)"): (30, 200, 0.5),
+    ("BMI", "Height (cm)"): (120, 220, 1),
+    ("Macros", "Daily calories (kcal)"): (1000, 5000, 10),
+    ("Protein", "Weight (kg)"): (30, 200, 0.5),
+    ("Water Intake", "Weight (kg)"): (30, 200, 0.5),
+    ("Inflation", "Inflation (%)"): (0, 20, 0.25),
+    ("Inflation", "Years"): (1, 50, 1),
+    ("Rule of 72", "Annual return (%)"): (1, 30, 0.25),
+    ("Pay Rise", "Rise (%)"): (0, 30, 0.5),
+    ("Discount & VAT", "Discount (%)"): (0, 90, 1),
+    ("Tip & Split", "Tip (%)"): (0, 40, 1),
+    ("VAT", "Rate (%)"): (0, 30, 0.5),
+    ("CAGR", "Years"): (1, 40, 1),
 }

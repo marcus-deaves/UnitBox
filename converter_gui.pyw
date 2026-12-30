@@ -19,6 +19,7 @@ import io
 import json
 import re
 import threading
+import time
 import tkinter as tk
 import urllib.request
 from datetime import date, datetime
@@ -126,6 +127,14 @@ THEMES = {
 }
 
 STATE_PATH = Path(__file__).with_name("converter_state.json")
+
+
+class _FormulaDict(dict):
+    """format_map mapping that renders a missing (blank optional) field
+    as — instead of raising KeyError."""
+
+    def __missing__(self, key):
+        return "—"
 CURRENCIES = ["GBP", "USD", "EUR", "JPY", "AUD", "CAD", "CHF", "CNY", "INR",
               "NZD", "SEK", "NOK", "DKK", "PLN", "HKD", "SGD"]
 
@@ -151,8 +160,8 @@ class ConverterApp(ctk.CTk):
     def __init__(self):
         super().__init__()
         self.title("Converter")
-        self.geometry("820x580")
-        self.minsize(760, 540)
+        self.geometry("1080x720")
+        self.minsize(980, 660)
         self.configure(fg_color=BG)
 
         self.mode = "Engineering"
@@ -166,7 +175,9 @@ class ConverterApp(ctk.CTk):
         self.rates_cache = self._state.get("rates")
         self._rates_fetching = False
         self._persist_after = None
+        self._pending_summary = None
         self._last_log_sig = None
+        self._slider_pairs = []
         self._quick_win = None
         self._history_win = None
         saved_mode = self._state.get("last_mode")
@@ -180,6 +191,7 @@ class ConverterApp(ctk.CTk):
         self.places = 4
         self.entries = []
         self.calc_widgets = []
+        self._slider_pairs = []
         self.pair_widgets = []
         self._table_visible = False
         self._current_chart = None
@@ -238,32 +250,58 @@ class ConverterApp(ctk.CTk):
             pass
 
     def _on_close(self):
-        self._save_state()
+        # flush a pending debounced persist, or the last <900 ms of edits
+        # (and their history entry) would be lost
+        if self._persist_after is not None:
+            self.after_cancel(self._persist_after)
+            self._persist_after = None
+        self._persist_now(self._pending_summary)
         self.destroy()
 
     def _schedule_persist(self, summary=None):
         """Debounced: snapshot inputs, log to history, save state."""
+        self._pending_summary = summary
         if self._persist_after is not None:
             self.after_cancel(self._persist_after)
         self._persist_after = self.after(
             900, lambda: self._persist_now(summary))
 
+    def _inputs_key(self):
+        """Per-item memory key; pair conversions key per pair so each
+        pair keeps its own inputs and switching pairs never reverts."""
+        key = f"{self.mode}:{self.selection}"
+        if self.mode == "Engineering" and \
+                getattr(self, "category", None) == PAIR_CATEGORY:
+            key += f":{self.pair_var.get()}"
+        return key
+
     def _persist_now(self, summary=None):
         self._persist_after = None
+        self._pending_summary = None
         snapshot = self._snapshot_inputs()
         if snapshot is not None:
-            self.saved_inputs[f"{self.mode}:{self.selection}"] = snapshot
+            self.saved_inputs[self._inputs_key()] = snapshot
         if summary:
             signature = (self.mode, self.selection,
                          json.dumps(snapshot, sort_keys=True, default=str),
                          summary)
             if signature != self._last_log_sig:
                 self._last_log_sig = signature
-                self.history.append({
+                entry = {
                     "time": datetime.now().strftime("%d %b %H:%M"),
+                    "ts": time.time(),
                     "mode": self.mode, "item": self.selection,
                     "summary": summary, "inputs": snapshot,
-                })
+                }
+                # coalesce rapid-fire edits to the same calculator: typing
+                # one stat line shouldn't log a dozen history rows
+                if self.history and \
+                        self.history[-1].get("mode") == self.mode and \
+                        self.history[-1].get("item") == self.selection and \
+                        time.time() - self.history[-1].get("ts", 0) < 15:
+                    self.history[-1] = entry
+                else:
+                    self.history.append(entry)
                 self.history = self.history[-200:]
         self._save_state()
 
@@ -328,12 +366,15 @@ class ConverterApp(ctk.CTk):
                 else:
                     widget.delete(0, "end")
                     widget.insert(0, raw)
+            # restored text doesn't fire KeyRelease, so sync slider
+            # handles explicitly or they sit at the wrong value
+            for entry, slider in self._slider_pairs:
+                self._sync_slider(entry, slider)
         except Exception:
             pass
 
     def _restore_inputs(self):
-        self._apply_snapshot(
-            self.saved_inputs.get(f"{self.mode}:{self.selection}"))
+        self._apply_snapshot(self.saved_inputs.get(self._inputs_key()))
 
     # --- layout ---------------------------------------------------------------
 
@@ -651,6 +692,7 @@ class ConverterApp(ctk.CTk):
             child.destroy()
         self.entries = []
         self.calc_widgets = []
+        self._slider_pairs = []
         self.pair_widgets = []
         if self.mode == "Engineering":
             self._build_eng_controls()
@@ -789,13 +831,17 @@ class ConverterApp(ctk.CTk):
         if field["default"]:
             entry.insert(0, field["default"])
         entry.bind("<KeyRelease>", lambda _e: self.update_result())
-        lo, hi = slider_range
+        lo, hi = slider_range[0], slider_range[1]
+        step = slider_range[2] if len(slider_range) > 2 else None
+        steps = int(round((hi - lo) / step)) if step else 200
         slider = ctk.CTkSlider(
-            cell, from_=lo, to=hi, number_of_steps=200, height=14,
+            cell, from_=lo, to=hi, number_of_steps=steps, height=14,
             fg_color=CONTROL, progress_color=self.accent,
             button_color=self.accent, button_hover_color=self.accent_press,
-            command=lambda value, e=entry: self._slider_moved(e, value))
+            command=lambda value, e=entry, s=step:
+                self._slider_moved(e, value, s))
         slider.pack(fill="x", pady=(4, 0))
+        self._slider_pairs.append((entry, slider))
         try:
             slider.set(float(field["default"] or lo))
         except ValueError:
@@ -805,9 +851,10 @@ class ConverterApp(ctk.CTk):
                    add="+")
         return entry
 
-    def _slider_moved(self, entry, value):
+    def _slider_moved(self, entry, value, step=None):
         entry.delete(0, "end")
-        entry.insert(0, f"{value:g}")
+        entry.insert(0, f"{value:.0f}" if step and step >= 1
+                     else f"{value:g}")
         self.update_result()
 
     @staticmethod
@@ -846,7 +893,11 @@ class ConverterApp(ctk.CTk):
             self.font_readout.configure(size=size)
         self.about_label.configure(wraplength=max(300, event.width - 320))
         try:
-            self._apply_table_visibility(self.state() == "zoomed")
+            # maximised, or simply big enough (a large manually-resized
+            # window shouldn't need the Windows "zoomed" state)
+            self._apply_table_visibility(
+                self.state() == "zoomed" or
+                (event.width >= 1400 and event.height >= 950))
         except tk.TclError:
             pass
 
@@ -952,6 +1003,10 @@ class ConverterApp(ctk.CTk):
                 return f"{seconds // 3600}:{(seconds % 3600) // 60:02d}:{seconds % 60:02d}"
             return f"{seconds // 60}:{seconds % 60:02d}"
         if chart.get("format") == "money" or chart.get("y_format") == "money":
+            if abs(value) >= 1e9:
+                return f"£{value / 1e9:,.2f}B"
+            if abs(value) >= 1e6:
+                return f"£{value / 1e6:,.1f}M"
             if abs(value) >= 10000:
                 return f"£{value / 1000:,.1f}k"
             return f"£{value:,.0f}"
@@ -993,7 +1048,13 @@ class ConverterApp(ctk.CTk):
                      color=TEXT, fontsize=10, fontweight="bold", padding=3)
         ax.grid(axis="y", color="#3a3a3c", linewidth=0.7)
         ax.set_axisbelow(True)
-        ax.set_ylim(0, max(values) * 1.22)
+        # all-negative or all-zero data must not invert/collapse the axis
+        lo = min(0.0, min(values))
+        hi = max(0.0, max(values))
+        if hi == lo:
+            hi = lo + 1
+        pad = (hi - lo) * 0.22
+        ax.set_ylim(lo - pad if lo < 0 else 0, hi + pad)
         ax.tick_params(axis="x", colors=SECONDARY, labelsize=9.5)
 
     def _mpl_line(self, chart):
@@ -1225,12 +1286,14 @@ class ConverterApp(ctk.CTk):
         formula = None
         template = FORMULAS.get(self.selection)
         if template:
-            formatted = {
+            # blank optional fields show as — rather than killing the
+            # whole substituted formula
+            formatted = _FormulaDict({
                 label: (f"{v:g}" if isinstance(v, (int, float)) else str(v))
-                for label, v in values.items() if v is not None}
+                for label, v in values.items() if v is not None})
             try:
                 formula = template.format_map(formatted)
-            except (KeyError, IndexError, ValueError):
+            except (IndexError, ValueError):
                 formula = None
         self.note_label.configure(text=formula if formula else note)
         self._set_table(rows)
@@ -1331,7 +1394,10 @@ class ConverterApp(ctk.CTk):
                 elif manual and hasattr(self, "cur_status"):
                     self.cur_status.configure(
                         text="Couldn't fetch rates — check your connection")
-            self.after(0, done)
+            try:
+                self.after(0, done)
+            except tk.TclError:
+                pass  # window closed while the fetch was in flight
 
         threading.Thread(target=work, daemon=True).start()
 
@@ -1521,20 +1587,49 @@ class ConverterApp(ctk.CTk):
         if re.fullmatch(r"[\d\s.+\-*/%()]+", text) and \
                 any(op in text for op in "+-*/%"):
             try:
-                tree = ast.parse(text, mode="eval")
-                allowed = (ast.Expression, ast.BinOp, ast.UnaryOp, ast.Add,
-                           ast.Sub, ast.Mult, ast.Div, ast.Mod, ast.Pow,
-                           ast.USub, ast.UAdd, ast.Load)
-                if all(isinstance(node, allowed) or
-                       (isinstance(node, ast.Constant) and
-                        isinstance(node.value, (int, float)))
-                       for node in ast.walk(tree)):
-                    value = eval(compile(tree, "<quick>", "eval"),
-                                 {"__builtins__": {}}, {})
-                    return (f"{text} = {value:,.6g}", ("info", None))
+                value = self._eval_arith(ast.parse(text, mode="eval"))
+                return (f"{text} = {value:,.6g}", ("info", None))
             except Exception:
                 return None
         return None
+
+    @staticmethod
+    def _eval_arith(tree):
+        """Evaluate a + - * / % ** expression tree node by node. eval()
+        on a whitelisted tree still hangs on 9**9**9 (a giant int), so
+        powers are bounded: |exponent| <= 64 and |base| <= 1e6."""
+        def walk(node):
+            if isinstance(node, ast.Expression):
+                return walk(node.body)
+            if isinstance(node, ast.Constant) and \
+                    isinstance(node.value, (int, float)):
+                return node.value
+            if isinstance(node, ast.UnaryOp) and \
+                    isinstance(node.op, (ast.USub, ast.UAdd)):
+                value = walk(node.operand)
+                return -value if isinstance(node.op, ast.USub) else value
+            if isinstance(node, ast.BinOp):
+                left, right = walk(node.left), walk(node.right)
+                if isinstance(node.op, ast.Add):
+                    return left + right
+                if isinstance(node.op, ast.Sub):
+                    return left - right
+                if isinstance(node.op, ast.Mult):
+                    return left * right
+                if isinstance(node.op, ast.Div):
+                    return left / right
+                if isinstance(node.op, ast.Mod):
+                    return left % right
+                if isinstance(node.op, ast.Pow):
+                    if abs(right) > 64 or abs(left) > 1e6:
+                        raise ValueError("power too large")
+                    result = left ** right
+                    if isinstance(result, int) and \
+                            result.bit_length() > 4096:
+                        raise ValueError("power too large")
+                    return result
+            raise ValueError("unsupported expression")
+        return walk(tree)
 
     def _open_quick(self):
         if self._quick_win is not None:

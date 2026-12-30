@@ -3,7 +3,7 @@
 Converts between units across ten categories (length, mass, pressure,
 power, torque, speed, volume, energy, force, angle) plus temperature and
 the classic imperial pairs (feet/inches, stone/pounds).
-Run converter_gui.py instead if you want the windowed version.
+Run converter_gui.pyw instead if you want the windowed version.
 """
 
 from conversion_functions import (
