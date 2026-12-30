@@ -704,22 +704,9 @@ class ConverterApp(tk.Tk):
         self.result_unit = self.to_var.get()
         self._set_readout(f"{result:.{self.places}f}", self.result_unit)
         self._set_table(self._table_texts(values))
-        self._set_chart(self._engineering_chart(values[0], result))
-
-    def _engineering_chart(self, value, result):
-        """The conversion as a straight line, with the current point marked."""
-        category = self.category
-        if category == "Temperature":
-            x0, x1 = -20.0, 120.0
-            points = [(x, convert_temperature(x, self.from_var.get(), self.to_var.get()))
-                      for x in (x0, x1)]
-        else:
-            x1 = max(value * 2, 10.0)
-            points = [(0.0, 0.0), (x1, convert(x1, category,
-                                               self.from_var.get(), self.to_var.get()))]
-        return {"type": "line", "marker": (value, result),
-                "x_label": self.from_var.get(), "y_label": self.to_var.get(),
-                "series": [{"points": points, "color": "accent", "label": ""}]}
+        # No chart in Engineering mode: a unit conversion is a straight line
+        # through the origin, so the graph adds nothing over the table.
+        self._set_chart(None)
 
     def _update_calc(self):
         spec = MODE_BOOKS[self.mode][self.selection]

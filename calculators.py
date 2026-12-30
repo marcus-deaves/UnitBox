@@ -785,6 +785,3 @@ BODY_CALCULATORS["Pace"]["chart"] = _pace_chart
 MONEY_CALCULATORS["Compound Interest"]["chart"] = _compound_chart
 MONEY_CALCULATORS["Savings Goal"]["chart"] = _savings_goal_chart
 MONEY_CALCULATORS["Loan Payment"]["chart"] = _loan_chart
-MONEY_CALCULATORS["ROI"]["chart"] = _roi_chart
-MONEY_CALCULATORS["Pay Rise"]["chart"] = _pay_rise_chart
-MONEY_CALCULATORS["CAGR"]["chart"] = _cagr_chart
