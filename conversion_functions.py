@@ -1,8 +1,112 @@
-"""Conversion functions for the Weight Converter.
+"""Conversion functions and unit tables for the Converter.
 
-All conversions use the exact international definitions:
-1 inch = 0.0254 metres, 1 pound = 0.45359237 kilograms, 1 stone = 14 pounds.
+Single-unit conversions are data-driven: every unit has a factor to its
+category's SI base unit, so converting is value * factor[from] / factor[to].
+All factors use the exact international definitions where they exist
+(1 inch = 0.0254 m, 1 pound = 0.45359237 kg, 1 stone = 14 lb, 1 mile = 1609.344 m).
+
+Temperature is handled separately because it is offset, not just scaled.
+The two composite imperial pairs (feet+inches, stone+pounds) also have
+their own functions, as in the original 2022 version.
 """
+
+# Category -> {unit: factor to the category's base unit}
+UNITS = {
+    "Length": {  # base: metre
+        "millimetres": 0.001,
+        "centimetres": 0.01,
+        "metres": 1.0,
+        "kilometres": 1000.0,
+        "inches": 0.0254,
+        "feet": 0.3048,
+        "yards": 0.9144,
+        "miles": 1609.344,
+    },
+    "Mass": {  # base: kilogram
+        "grams": 0.001,
+        "kilograms": 1.0,
+        "tonnes": 1000.0,
+        "ounces": 0.028349523125,
+        "pounds": 0.45359237,
+        "stone": 6.35029318,
+    },
+    "Pressure": {  # base: pascal
+        "pascals": 1.0,
+        "kilopascals": 1000.0,
+        "bar": 100000.0,
+        "psi": 6894.757293168,
+        "atmospheres": 101325.0,
+    },
+    "Power": {  # base: watt
+        "watts": 1.0,
+        "kilowatts": 1000.0,
+        "horsepower (hp)": 745.6998715822702,
+        "metric horsepower (PS)": 735.49875,
+    },
+    "Torque": {  # base: newton metre
+        "newton metres": 1.0,
+        "pound-feet": 1.3558179483314004,
+        "pound-inches": 0.1129848290276167,
+    },
+    "Speed": {  # base: metre per second
+        "metres/second": 1.0,
+        "kilometres/hour": 1.0 / 3.6,
+        "miles/hour": 0.44704,
+        "knots": 0.5144444444444445,
+    },
+    "Volume": {  # base: litre
+        "millilitres": 0.001,
+        "litres": 1.0,
+        "cubic metres": 1000.0,
+        "UK gallons": 4.54609,
+        "US gallons": 3.785411784,
+        "UK pints": 0.56826125,
+    },
+    "Energy": {  # base: joule
+        "joules": 1.0,
+        "kilojoules": 1000.0,
+        "kilowatt-hours": 3600000.0,
+        "calories": 4.184,
+        "BTU": 1055.05585262,
+    },
+    "Force": {  # base: newton
+        "newtons": 1.0,
+        "kilonewtons": 1000.0,
+        "pound-force": 4.4482216152605,
+    },
+    "Angle": {  # base: radian
+        "degrees": 0.017453292519943295,
+        "radians": 1.0,
+        "revolutions": 6.283185307179586,
+    },
+}
+
+TEMPERATURE_UNITS = ["celsius", "fahrenheit", "kelvin"]
+
+
+def convert(value, category, from_unit, to_unit):
+    """Convert a value between two units of the same category."""
+    factors = UNITS[category]
+    return value * factors[from_unit] / factors[to_unit]
+
+
+def convert_temperature(value, from_unit, to_unit):
+    """Convert between celsius, fahrenheit and kelvin (via celsius)."""
+    if from_unit == "fahrenheit":
+        celsius = (value - 32.0) * 5.0 / 9.0
+    elif from_unit == "kelvin":
+        celsius = value - 273.15
+    else:
+        celsius = value
+
+    if to_unit == "fahrenheit":
+        return celsius * 9.0 / 5.0 + 32.0
+    if to_unit == "kelvin":
+        return celsius + 273.15
+    return celsius
+
+
+# --- Composite imperial pairs (from the original 2022 version) ---
 
 METRES_PER_INCH = 0.0254
 KILOGRAMS_PER_POUND = 0.45359237

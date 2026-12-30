@@ -1,18 +1,35 @@
-# Weight Converter
+# Weight Converter — Engineering Edition
 
-Converts measurements between metric and imperial:
-- metres <-> feet and inches
-- kilograms <-> stone and pounds
+A unit converter that started life in 2022 as metres/feet and kilograms/stone,
+now covering the units an engineer actually reaches for:
+
+- **Length** — mm, cm, m, km, inches, feet, yards, miles
+- **Mass** — g, kg, tonnes, ounces, pounds, stone
+- **Pressure** — Pa, kPa, bar, psi, atmospheres
+- **Power** — W, kW, horsepower (hp), metric horsepower (PS)
+- **Torque** — Nm, pound-feet, pound-inches
+- **Speed** — m/s, km/h, mph, knots
+- **Volume** — mL, litres, m³, UK/US gallons, UK pints
+- **Energy** — J, kJ, kWh, calories, BTU
+- **Force** — N, kN, pound-force
+- **Angle** — degrees, radians, revolutions
+- **Temperature** — °C, °F, kelvin
+- **Classic pairs** — metres ↔ feet/inches, kilograms ↔ stone/pounds
+
+All factors use the exact international definitions (1 inch = 0.0254 m,
+1 pound = 0.45359237 kg, 1 stone = 14 lb, 1 mile = 1609.344 m).
 
 ## Files
 
-- `conversion_functions.py` — the conversion maths, using the exact definitions (1 inch = 0.0254 m, 1 pound = 0.45359237 kg, 1 stone = 14 lb)
-- `converter.py` — console version: run it and follow the prompts
-- `converter_gui.py` — GUI version (Tkinter): pick a conversion from the menu, type the value, press Convert
+- `conversion_functions.py` — the unit tables and conversion maths
+- `converter.py` — console version: pick a category and units from the menus
+- `converter_gui.py` — GUI version: dark instrument-panel window, live results,
+  adjustable precision, swap button, copy result, and the exact conversion
+  factor shown in the status bar
 
 ## Running it
 
 Console: `python converter.py`
 GUI: `python converter_gui.py`
 
-No dependencies — everything is Python standard library.
+No dependencies — everything is Python standard library (Tkinter for the GUI).
