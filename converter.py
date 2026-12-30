@@ -1,43 +1,74 @@
-def length(meters, feet, inches):
-    if meters != 0:
-        converted_feet = int(round(meters * 3, 0))
-        converted_inches = int(round(meters * 3.3701, 0))
-        if converted_inches > 12:
-            while converted_inches > 12:
-                converted_inches -= 12
-                converted_feet += 1
-        print(meters, "meters equals", converted_feet, "feet and", converted_inches, "inches.")
+"""Weight Converter - console version.
 
-    if meters == 0:
-        converted_meters = round((feet * 0.3048) + (inches * 0.0254), 2)
-        print(feet, "feet and", inches, "inches equals", converted_meters, "meters")
+Converts length (metres <-> feet and inches) and
+weight (kilograms <-> stone and pounds).
+Run converter_gui.py instead if you want the windowed version.
+"""
 
-
-def weight(kilograms, stone, pounds):
-    if kilograms != 0:
-        converted_stone = (kilograms / 6.35029318)
-        converted_pounds = int(round(14 * (converted_stone - (converted_stone // 1))))
-        print(kilograms, "kilograms equals", int((converted_stone // 1)), "stone and", converted_pounds, "pounds.")
-
-    if kilograms == 0:
-        converted_kilograms = round((stone * 6.35029318) + (pounds * 0.45359237), 2)
-        print(stone, "stone and", pounds, "pounds equals", converted_kilograms, "kilograms")
+from conversion_functions import (
+    feet_inches_to_metres,
+    kilograms_to_stone_pounds,
+    metres_to_feet_inches,
+    stone_pounds_to_kilograms,
+)
 
 
-def choice():
-    ans = input("Would you like to convert length or weight.")
-
-    if ans == "length":
-        meters = float(input("Enter how many meters you have. enter 0 to skip."))
-        feet = float(input("Enter how many feet you have."))
-        inches = float(input("Enter how many inches you have."))
-        length(abs(meters), abs(feet), abs(inches))
-
-    if ans == "weight":
-        kilograms = float(input("Enter how many kilograms you have. enter 0 to skip."))
-        stone = float(input("Enter how many stone you have."))
-        pounds = float(input("Enter how many pounds you have."))
-        weight(abs(kilograms), abs(stone), abs(pounds))
+def get_number(prompt):
+    """Ask until the user enters a number of zero or more."""
+    while True:
+        try:
+            value = float(input(prompt))
+        except ValueError:
+            print("Please enter a number.")
+            continue
+        if value < 0:
+            print("Please enter zero or more.")
+            continue
+        return value
 
 
-choice()
+def convert_length():
+    direction = input("Convert (1) metres to feet/inches or (2) feet/inches to metres? ")
+    if direction == "1":
+        metres = get_number("How many metres? ")
+        feet, inches = metres_to_feet_inches(metres)
+        print(f"{metres:g} metres equals {feet} feet and {inches:g} inches.")
+    elif direction == "2":
+        feet = get_number("How many feet? ")
+        inches = get_number("How many inches? ")
+        print(f"{feet:g} feet and {inches:g} inches equals "
+              f"{feet_inches_to_metres(feet, inches):g} metres.")
+    else:
+        print("Please choose 1 or 2.")
+
+
+def convert_weight():
+    direction = input("Convert (1) kilograms to stone/pounds or (2) stone/pounds to kilograms? ")
+    if direction == "1":
+        kilograms = get_number("How many kilograms? ")
+        stone, pounds = kilograms_to_stone_pounds(kilograms)
+        print(f"{kilograms:g} kilograms equals {stone} stone and {pounds} pounds.")
+    elif direction == "2":
+        stone = get_number("How many stone? ")
+        pounds = get_number("How many pounds? ")
+        print(f"{stone:g} stone and {pounds:g} pounds equals "
+              f"{stone_pounds_to_kilograms(stone, pounds):g} kilograms.")
+    else:
+        print("Please choose 1 or 2.")
+
+
+def main():
+    while True:
+        choice = input("\nConvert (l)ength, (w)eight, or (q)uit? ").strip().lower()
+        if choice in ("l", "length"):
+            convert_length()
+        elif choice in ("w", "weight"):
+            convert_weight()
+        elif choice in ("q", "quit"):
+            break
+        else:
+            print("Please enter 'length', 'weight' or 'quit'.")
+
+
+if __name__ == "__main__":
+    main()

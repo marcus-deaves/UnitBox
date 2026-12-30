@@ -1,15 +1,18 @@
-# Weight-Converter
-Converts measurements with a GUI.
+# Weight Converter
 
-3 Key things code needs to have:
-  - option menu for different conversations.
-  - data validation.
-  - Clean and simple GUI.
+Converts measurements between metric and imperial:
+- metres <-> feet and inches
+- kilograms <-> stone and pounds
 
-Plan:
-  - Construct several functions for converting between units.
-  - Learn how to make a GUI.
-  - Construct a simple GUI within python.
-  - Enable imputs on the GUI that can interact with the functions.
-  - Create places for units to be outputted.
-  - Refine code.
+## Files
+
+- `conversion_functions.py` — the conversion maths, using the exact definitions (1 inch = 0.0254 m, 1 pound = 0.45359237 kg, 1 stone = 14 lb)
+- `converter.py` — console version: run it and follow the prompts
+- `converter_gui.py` — GUI version (Tkinter): pick a conversion from the menu, type the value, press Convert
+
+## Running it
+
+Console: `python converter.py`
+GUI: `python converter_gui.py`
+
+No dependencies — everything is Python standard library.
