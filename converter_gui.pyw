@@ -403,7 +403,15 @@ class ConverterApp(ctk.CTk):
         for child in self.pins_frame.winfo_children():
             child.destroy()
         if not self.pins:
+            # an empty CTkFrame still claims its default 200px height —
+            # un-pack it entirely so it leaves no gap in the sidebar
+            self.pins_frame.pack_forget()
             return
+        if not self.pins_frame.winfo_manager():
+            try:
+                self.pins_frame.pack(fill="x", padx=8, before=self.side_title)
+            except (tk.TclError, AttributeError):
+                self.pins_frame.pack(fill="x", padx=8)
         ctk.CTkLabel(self.pins_frame, text="PINNED", font=self.font_section,
                      text_color=FAINT, anchor="w").pack(fill="x", padx=8,
                                                         pady=(14, 4))
@@ -509,7 +517,7 @@ class ConverterApp(ctk.CTk):
                                         font=self.font_section, text_color=FAINT,
                                         anchor="w")
         self.chart_frame = ctk.CTkFrame(main, fg_color=PANEL, corner_radius=14,
-                                        height=236)
+                                        height=208)
         self.chart_frame.pack_propagate(False)
         # The chart picture sits on a canvas so the hover guide line, dots and
         # tooltip can be drawn natively on top of it — no re-rendering the
@@ -563,6 +571,13 @@ class ConverterApp(ctk.CTk):
             corner_radius=9, fg_color=CONTROL, hover_color="#48484a",
             text_color=TEXT, font=self.font_label,
             command=self._open_history).pack(side="right", padx=(0, 8))
+
+        # re-pack the bottom bar FIRST in the packing order (before the
+        # input panel) so it is always allocated its space at the bottom
+        # and can never be pushed off-screen by tall content above it
+        self.controls.pack_forget()
+        self.controls.pack(side="bottom", fill="x", pady=(12, 0),
+                           before=self.panel)
 
     # --- shared panel widgets ---------------------------------------------------
 
