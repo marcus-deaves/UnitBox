@@ -297,16 +297,20 @@ class ConverterApp(ctk.CTk):
         self.chart_frame = ctk.CTkFrame(main, fg_color=PANEL, corner_radius=14,
                                         height=236)
         self.chart_frame.pack_propagate(False)
-        self.chart_label = tk.Label(self.chart_frame, bg=PANEL, bd=0,
-                                    highlightthickness=0)
-        self.chart_label.pack(anchor="nw", padx=8, pady=8)
-        self.chart_label.bind("<Motion>", self._on_chart_motion)
-        self.chart_label.bind("<Leave>", lambda _e: self._clear_hover())
+        # The chart picture sits on a canvas so the hover guide line, dots and
+        # tooltip can be drawn natively on top of it — no re-rendering the
+        # matplotlib figure on every mouse move (that was the lag).
+        self.chart_canvas = tk.Canvas(self.chart_frame, bg=PANEL, bd=0,
+                                      highlightthickness=0)
+        self.chart_canvas.pack(fill="both", expand=True)
+        self.chart_canvas.bind("<Motion>", self._on_chart_motion)
+        self.chart_canvas.bind("<Leave>", lambda _e: self._clear_hover())
         self.chart_frame.bind("<Configure>", self._on_chart_frame_resize)
         if not MPL_OK:
-            self.chart_label.configure(
-                text="Charts need matplotlib.\nInstall it with:  py -m pip install matplotlib",
-                fg=SECONDARY, font=("Segoe UI", 12), justify="center")
+            self.chart_canvas.create_text(
+                24, 24, anchor="nw", fill=SECONDARY, font=("Segoe UI", 12),
+                text="Charts need matplotlib.\n"
+                     "Install it with:  py -m pip install matplotlib")
 
         # controls bar (packed last so it stays at the bottom)
         self.controls = ctk.CTkFrame(main, fg_color="transparent")
@@ -620,7 +624,10 @@ class ConverterApp(ctk.CTk):
         fig.savefig(buffer, format="png", dpi=fig.dpi, facecolor=PANEL)
         self._chart_photo = tk.PhotoImage(
             data=base64.b64encode(buffer.getvalue()).decode())
-        self.chart_label.configure(image=self._chart_photo, text="")
+        self.chart_canvas.delete("chart")
+        self.chart_canvas.create_image(8, 8, anchor="nw",
+                                       image=self._chart_photo, tags="chart")
+        self.chart_canvas.tag_lower("chart")
 
     def _mpl_style_ax(self, ax):
         ax.set_facecolor(PANEL)
@@ -721,48 +728,42 @@ class ConverterApp(ctk.CTk):
         if self._hover_after is not None:
             self.after_cancel(self._hover_after)
             self._hover_after = None
-        if self._hover_artists:
-            for artist in self._hover_artists:
-                try:
-                    artist.remove()
-                except (ValueError, NotImplementedError):
-                    pass
-            self._hover_artists = []
-            self._render_chart_image()
+        self.chart_canvas.delete("hover")
 
     def _on_chart_motion(self, event):
         data = self._mpl_line_data
         if data is None or "bbox" not in data:
             return
-        if self._hover_after is not None:
-            self.after_cancel(self._hover_after)
-        self._hover_after = self.after(24, lambda: self._draw_hover(event.x, event.y))
+        # native canvas drawing is cheap — draw immediately, no throttling
+        self._draw_hover(event.x, event.y)
 
-    def _draw_hover(self, label_x, label_y):
-        self._hover_after = None
+    def _draw_hover(self, canvas_x, canvas_y):
         data = self._mpl_line_data
         if data is None or "bbox" not in data or self._mpl_fig is None:
             return
         chart, ax = data["chart"], data["ax"]
         bbox, (fig_w, fig_h) = data["bbox"], data["size"]
-        # the label shows the image at its top-left, offset by the frame padding
-        img_x = label_x - 8
-        img_y = label_y - 8
+        img_x = canvas_x - 8
+        img_y = canvas_y - 8
         fig_x, fig_y = img_x, fig_h - img_y
+        canvas = self.chart_canvas
+        canvas.delete("hover")
         if not (bbox.x0 <= fig_x <= bbox.x1 and bbox.y0 <= fig_y <= bbox.y1):
-            self._clear_hover()
             return
         inv = ax.transData.inverted()
         x = inv.transform((fig_x, fig_y))[0]
         all_x = [p[0] for s in chart["series"] for p in s["points"]]
         x = min(max(x, min(all_x)), max(all_x))
-        for artist in self._hover_artists:
-            try:
-                artist.remove()
-            except (ValueError, NotImplementedError):
-                pass
-        artists = [ax.axvline(x, color="#aeaeb2", linestyle=(0, (3, 3)),
-                              linewidth=1)]
+
+        def to_canvas(data_x, data_y):
+            px, py = ax.transData.transform((data_x, data_y))
+            return 8 + px, 8 + (fig_h - py)
+
+        top = 8 + (fig_h - bbox.y1)
+        bottom = 8 + (fig_h - bbox.y0)
+        line_x, _ = to_canvas(x, 0)
+        canvas.create_line(line_x, top, line_x, bottom, fill="#aeaeb2",
+                           dash=(3, 3), tags="hover")
         lines = []
         if chart.get("x_unit") == "years":
             lines.append(f"Year {x:.1f}")
@@ -778,23 +779,30 @@ class ConverterApp(ctk.CTk):
                     if x1 <= x <= x2:
                         y = y1 if x2 == x1 else y1 + (y2 - y1) * (x - x1) / (x2 - x1)
                         break
-            color = self._chart_color(series["color"])
-            artists.append(ax.plot([x], [y], marker="o", color=color,
-                                   markersize=7, markeredgecolor="white",
-                                   markeredgewidth=1.4, zorder=6)[0])
+            dot_x, dot_y = to_canvas(x, y)
+            canvas.create_oval(dot_x - 4, dot_y - 4, dot_x + 4, dot_y + 4,
+                               fill=self._chart_color(series["color"]),
+                               outline="white", width=1, tags="hover")
             name = series.get("label") or "Value"
             lines.append(f"{name}:  {self._chart_value(chart, y)}")
-        x_lo, x_hi = ax.get_xlim()
-        ha = "left" if x < (x_lo + x_hi) / 2 else "right"
-        offset = 10 if ha == "left" else -10
-        artists.append(ax.annotate(
-            "\n".join(lines), (x, ax.get_ylim()[1]),
-            xytext=(offset, -8), textcoords="offset points", ha=ha, va="top",
-            color=TEXT, fontsize=9.5,
-            bbox={"boxstyle": "round,pad=0.45", "facecolor": "#1c1c1e",
-                  "edgecolor": "#48484a"}))
-        self._hover_artists = artists
-        self._render_chart_image()
+        # tooltip: a native rectangle + text, flipped to the left half's side
+        if not hasattr(self, "_hover_font"):
+            import tkinter.font as tkfont
+
+            self._hover_font = tkfont.Font(family="Segoe UI", size=9)
+        measure = self._hover_font
+        text = "\n".join(lines)
+        width = max(measure.measure(line) for line in lines) + 16
+        height = len(lines) * 15 + 10
+        if line_x < 8 + bbox.width / 2:
+            box_x = line_x + 10
+        else:
+            box_x = line_x - 10 - width
+        box_y = top + 4
+        canvas.create_rectangle(box_x, box_y, box_x + width, box_y + height,
+                                fill="#1c1c1e", outline="#48484a", tags="hover")
+        canvas.create_text(box_x + 8, box_y + 5, anchor="nw", text=text,
+                           fill=TEXT, font=("Segoe UI", 9), tags="hover")
 
     # --- results ------------------------------------------------------------------
 
