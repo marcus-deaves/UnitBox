@@ -160,6 +160,9 @@ FIELD_PLACEHOLDERS = {
     "Code": "e.g. 104",
     "Numbers": "e.g. 4, 8, 15, 16, 23, 42",
     "Time (HH:MM)": "HH:MM",
+    "From pan size": "e.g. 20, or 20x30",
+    "To pan size": "e.g. 25, or 25x35",
+    "Serve at (HH:MM)": "HH:MM",
 }
 
 MODE_FOOTER_SUB = {
@@ -202,6 +205,21 @@ def on_accent(colour):
 
 STATE_PATH = Path(__file__).with_name("converter_state.json")
 FALLBACK_STATE_PATH = Path.home() / ".converter" / "converter_state.json"
+
+# user-defined tools from custom_tools.json, kept beside the state
+# file: merged into the books (and the item lists rebuilt) so they get
+# pins, history, presets and chaining like any built-in tool
+try:
+    from calculators import load_custom_tools as _load_custom_tools
+    for _mode, _tools in _load_custom_tools(
+            STATE_PATH.with_name("custom_tools.json")).items():
+        if _mode in MODE_BOOKS:
+            MODE_BOOKS[_mode].update(_tools)
+    MODE_ITEMS.update({mode: list(book)
+                       for mode, book in MODE_BOOKS.items()})
+    MODE_ITEMS["Money"] = [CURRENCY_ITEM] + MODE_ITEMS["Money"]
+except Exception:
+    pass
 
 
 class _FormulaDict(dict):
@@ -299,6 +317,10 @@ class ConverterApp(ctk.CTk):
             ctk.set_appearance_mode("light")
         self.pins = self._state.get("pins", [])
         self.history = self._state.get("history", [])
+        self.notes = self._state.get("notes", {})
+        self._note_after = None
+        self._batch_win = None
+        self._scratch_win = None
         self.saved_inputs = self._state.get("inputs", {})
         self.rates_cache = self._state.get("rates")
         self._rates_fetching = False
@@ -399,6 +421,8 @@ class ConverterApp(ctk.CTk):
         self.bind_all("<Control-K>", lambda _e: self._open_quick())
         self.bind_all("<Control-h>", lambda _e: self._open_history())
         self.bind_all("<Control-H>", lambda _e: self._open_history())
+        self.bind_all("<Control-w>", lambda _e: self._open_scratchpad())
+        self.bind_all("<Control-W>", lambda _e: self._open_scratchpad())
         self.protocol("WM_DELETE_WINDOW", self._on_close)
         self.build_panel()
         self.update_result()
@@ -419,6 +443,7 @@ class ConverterApp(ctk.CTk):
         win.bind("<Escape>", lambda _e: win.destroy())
         lines = [
             ("Ctrl+K", "Quick bar — search & instant answers"),
+            ("Ctrl+W", "Scratchpad — multi-line calculations"),
             ("Ctrl+H", "History"),
             ("Ctrl+1…9", "Jump to a mode"),
             ("Ctrl+D", "Details (breakdown & charts): auto/on/off"),
@@ -486,6 +511,7 @@ class ConverterApp(ctk.CTk):
         self._state.update({
             "pins": self.pins,
             "history": self.history[-200:],
+            "notes": self.notes,
             "inputs": self.saved_inputs,
             "rates": self.rates_cache,
             "last_mode": self.mode,
@@ -672,6 +698,12 @@ class ConverterApp(ctk.CTk):
                       hover_color=HOVER, text_color=SECONDARY,
                       command=self._open_quick).pack(fill="x", padx=16,
                                                      pady=(0, 10))
+        ctk.CTkButton(bar, text="✎  Scratchpad   Ctrl+W",
+                      font=self.font_label, anchor="w", height=36,
+                      corner_radius=9, fg_color=CONTROL,
+                      hover_color=HOVER, text_color=SECONDARY,
+                      command=self._open_scratchpad).pack(
+                          fill="x", padx=16, pady=(0, 10))
         # 3x3 mode pill grid: one click, each mode in its own colour
         pills = ctk.CTkFrame(bar, fg_color="transparent")
         pills.pack(padx=16, anchor="w")
@@ -996,6 +1028,12 @@ class ConverterApp(ctk.CTk):
                       text_color=SECONDARY, font=self.font_note,
                       command=self._open_history).pack(side="left",
                                                        padx=(0, 8))
+        self.batch_button = ctk.CTkButton(
+            self.controls2, text="Batch…", width=84, height=30,
+            corner_radius=8, fg_color=CONTROL, hover_color=HOVER,
+            text_color=SECONDARY, font=self.font_note,
+            command=self._open_batch)
+        self.batch_button.pack(side="left", padx=(0, 8))
         self.schedule_button = ctk.CTkButton(
             self.controls2, text="Schedule", width=92, height=30,
             corner_radius=8, fg_color=CONTROL, hover_color=HOVER,
@@ -1172,6 +1210,13 @@ class ConverterApp(ctk.CTk):
             self._build_calc_panel()
             spec = MODE_BOOKS[self.mode][self.selection]
             self.about_label.configure(text=spec.get("about", ""))
+        self._add_note_row()
+        # batch runs don't apply to the live currency panel
+        if self.mode == "Money" and self.selection == CURRENCY_ITEM:
+            self.batch_button.pack_forget()
+        elif not self.batch_button.winfo_manager():
+            self.batch_button.pack(side="left", padx=(0, 8),
+                                   after=self.controls2.winfo_children()[0])
         self._rebuild_table_rows()
         self._sync_table_visibility()
         self._restore_inputs()
@@ -1248,7 +1293,10 @@ class ConverterApp(ctk.CTk):
             return ["Stone & pounds", "Kilograms", "Total pounds", "Grams"]
         if category == "Temperature":
             return list(TEMPERATURE_UNITS)
-        return list(UNITS[category])
+        names = list(UNITS[category])
+        if category == "Length":
+            names.append('Nearest 1/16" & 1/32"')
+        return names
 
     def _build_eng_controls(self):
         category = self.category
@@ -1387,6 +1435,334 @@ class ConverterApp(ctk.CTk):
                           command=helper[1]).grid(
                               row=rows_used, column=1, sticky="w",
                               padx=(0, 16), pady=(2, 8))
+
+    # --- per-tool personal notes -------------------------------------------
+
+    def _add_note_row(self):
+        """A one-line 'My note…' entry at the foot of every panel,
+        saved per mode:item in the state file — machine constants,
+        your ISA rate, whatever belongs with this exact tool."""
+        key = f"{self.mode}:{self.selection}"
+        frame = ctk.CTkFrame(self.panel, fg_color="transparent")
+        frame.grid(row=90, column=0, columnspan=4, sticky="ew",
+                   padx=(16, 16), pady=(8, 10))
+        ctk.CTkLabel(frame, text="My note", font=self.font_note,
+                     text_color=FAINT, anchor="w", width=64).pack(
+                         side="left")
+        entry = ctk.CTkEntry(frame, font=self.font_note, height=30,
+                             corner_radius=8, fg_color=CONTROL,
+                             border_width=0, text_color=TEXT,
+                             placeholder_text="My note for this tool…")
+        entry.pack(side="left", fill="x", expand=True)
+        existing = self.notes.get(key)
+        if existing:
+            entry.insert(0, existing)
+
+        def changed(_event=None):
+            text = entry.get().strip()
+            if text:
+                self.notes[key] = text
+            else:
+                self.notes.pop(key, None)
+            if self._note_after is not None:
+                self.after_cancel(self._note_after)
+            self._note_after = self.after(800, self._save_state)
+
+        entry.bind("<KeyRelease>", changed)
+
+    # --- batch mode ----------------------------------------------------------
+
+    def _collect_values(self):
+        """Current panel inputs as a compute-ready values dict, plus a
+        validity flag — the same reading _update_calc does, factored
+        out so Batch mode can reuse it."""
+        values = {}
+        valid = True
+        for field, widget in self.calc_widgets:
+            if field["type"] == "choice":
+                values[field["label"]] = widget.get()
+            elif field["type"] == "date":
+                raw = widget.get().strip()
+                try:
+                    values[field["label"]] = date.fromisoformat(raw)
+                except ValueError:
+                    values[field["label"]] = None
+                    if not field["optional"]:
+                        valid = False
+            elif field["type"] == "text":
+                values[field["label"]] = widget.get().strip()
+                if not values[field["label"]] and not field["optional"]:
+                    valid = False
+            elif field["type"] == "area":
+                values[field["label"]] = widget.get("1.0", "end-1c").strip()
+                if not values[field["label"]] and not field["optional"]:
+                    valid = False
+            else:
+                raw = widget.get()
+                if raw == "":
+                    values[field["label"]] = None
+                    if not field["optional"]:
+                        valid = False
+                else:
+                    values[field["label"]] = self._num_or_expr(raw)
+                    if values[field["label"]] is None:
+                        valid = False
+        return values, valid
+
+    def _open_batch(self):
+        if self._batch_win is not None:
+            try:
+                self._batch_win.lift()
+                return
+            except tk.TclError:
+                self._batch_win = None
+        if self.mode == "Money" and self.selection == CURRENCY_ITEM:
+            self.note_label.configure(
+                text="Batch mode doesn't cover the live currency panel.")
+            return
+        if self.mode == "Engineering" and self.category == PAIR_CATEGORY:
+            self.note_label.configure(
+                text="Batch mode doesn't cover the classic pairs — "
+                     "pick a unit category first.")
+            return
+        win = ctk.CTkToplevel(self, fg_color=BG)
+        win.title(f"Batch — {self.selection}")
+        win.geometry("640x560")
+        win.transient(self)
+        win.protocol("WM_DELETE_WINDOW",
+                     lambda: (win.destroy(),
+                              setattr(self, "_batch_win", None)))
+        win.bind("<Escape>", lambda _e: (win.destroy(),
+                                         setattr(self, "_batch_win", None)))
+        self._batch_win = win
+        self._batch_rows = []
+        ctk.CTkLabel(win, text=f"Batch — {self.selection}",
+                     font=self.font_title, text_color=TEXT,
+                     anchor="w").pack(fill="x", padx=16, pady=(14, 4))
+        if self.mode == "Engineering":
+            vary_options = ["Value"]
+            spec = None
+        else:
+            spec = MODE_BOOKS[self.mode][self.selection]
+            vary_options = [f["label"] for f in spec["fields"]
+                            if f["type"] == "number"]
+            if not vary_options:
+                ctk.CTkLabel(
+                    win, text="This tool has no numeric field to vary.",
+                    font=self.font_note, text_color=SECONDARY,
+                    anchor="w").pack(fill="x", padx=16, pady=8)
+                return
+        row = ctk.CTkFrame(win, fg_color="transparent")
+        row.pack(fill="x", padx=16, pady=4)
+        ctk.CTkLabel(row, text="Vary field", font=self.font_label,
+                     text_color=SECONDARY, anchor="w",
+                     width=110).pack(side="left")
+        vary_var = tk.StringVar(value=vary_options[0])
+        ctk.CTkOptionMenu(
+            row, values=vary_options, variable=vary_var, height=34,
+            corner_radius=8, fg_color=CONTROL, button_color=CONTROL,
+            button_hover_color=HOVER, text_color=TEXT,
+            dropdown_fg_color=PANEL, dropdown_text_color=TEXT,
+            dropdown_hover_color=CONTROL,
+            font=self.font_label).pack(side="left", fill="x", expand=True)
+        ctk.CTkLabel(win, text="One value per line (or paste a CSV "
+                               "column — the first column is used):",
+                     font=self.font_note, text_color=SECONDARY,
+                     anchor="w").pack(fill="x", padx=16, pady=(8, 2))
+        input_box = ctk.CTkTextbox(win, font=self.font_entry, height=110,
+                                   corner_radius=9, fg_color=CONTROL,
+                                   border_width=0, text_color=TEXT,
+                                   wrap="word")
+        input_box.pack(fill="x", padx=16)
+        results = tk.Listbox(win, bg=PANEL, fg=TEXT, bd=0,
+                             highlightthickness=0,
+                             font=("Consolas", 11), activestyle="none")
+        results.pack(fill="both", expand=True, padx=16, pady=10)
+
+        def run_batch():
+            results.delete(0, "end")
+            self._batch_rows = []
+            vary = vary_var.get()
+            if self.mode == "Engineering":
+                base = {"value": None, "from": self.from_var.get(),
+                        "to": self.to_var.get()}
+            else:
+                base, _valid = self._collect_values()
+            for line in input_box.get("1.0", "end-1c").splitlines():
+                cell = line.split(",")[0].strip()
+                if not cell:
+                    continue
+                try:
+                    number = float(cell)
+                except ValueError:
+                    results.insert("end", f"{cell}  →  (not a number)")
+                    self._batch_rows.append([cell, "not a number"])
+                    continue
+                if self.mode == "Engineering":
+                    headline = self._batch_engineering(number, base)
+                    rows_out = []
+                else:
+                    trial = dict(base)
+                    trial[vary] = number
+                    try:
+                        out = spec["compute"](trial, self._fmt)
+                    except Exception:
+                        out = None
+                    if out is None:
+                        headline, rows_out = None, []
+                    else:
+                        headline = f"{out[0]} {out[1]}".strip()
+                        rows_out = list(out[2])
+                        names = out[4] if len(out) == 5 else spec["rows"]
+                        self._batch_header = [vary, "Result"] + list(names)
+                if headline is None:
+                    results.insert("end", f"{cell}  →  —")
+                    self._batch_rows.append([cell, "—"])
+                else:
+                    results.insert("end", f"{cell}  →  {headline}")
+                    self._batch_rows.append([cell, headline] + rows_out)
+
+        def batch_csv(header):
+            import csv as _csv
+            import io as _io
+            buffer = _io.StringIO()
+            writer = _csv.writer(buffer)
+            writer.writerow(header)
+            writer.writerows(self._batch_rows)
+            return buffer.getvalue()
+
+        def current_header():
+            if self.mode == "Engineering":
+                return ["Value", "Result"]
+            return getattr(self, "_batch_header",
+                           [vary_var.get(), "Result"] + list(spec["rows"]))
+
+        def copy_csv():
+            if not self._batch_rows:
+                return
+            self.clipboard_clear()
+            self.clipboard_append(batch_csv(current_header()))
+
+        def export_csv():
+            from tkinter import filedialog
+            if not self._batch_rows:
+                return
+            path = filedialog.asksaveasfilename(
+                title="Export batch results", defaultextension=".csv",
+                filetypes=[("CSV", "*.csv")],
+                initialfile="unitbox_batch.csv")
+            if not path:
+                return
+            try:
+                Path(path).write_text(batch_csv(current_header()),
+                                      encoding="utf-8")
+            except OSError:
+                pass
+
+        buttons = ctk.CTkFrame(win, fg_color="transparent")
+        buttons.pack(fill="x", padx=16, pady=(0, 14))
+        ctk.CTkButton(buttons, text="Run", width=90, height=32,
+                      corner_radius=8, fg_color=self.accent,
+                      hover_color=self.accent_press,
+                      text_color=on_accent(self.accent),
+                      font=self.font_label, command=run_batch).pack(
+                          side="left")
+        ctk.CTkButton(buttons, text="Copy CSV", width=100, height=32,
+                      corner_radius=8, fg_color=CONTROL,
+                      hover_color=HOVER, text_color=TEXT,
+                      font=self.font_label, command=copy_csv).pack(
+                          side="left", padx=(8, 0))
+        ctk.CTkButton(buttons, text="Export CSV…", width=110, height=32,
+                      corner_radius=8, fg_color=CONTROL,
+                      hover_color=HOVER, text_color=TEXT,
+                      font=self.font_label, command=export_csv).pack(
+                          side="left", padx=(8, 0))
+        input_box.focus_set()
+
+    def _batch_engineering(self, number, base):
+        category = self.category
+        try:
+            if category == "Temperature":
+                result = convert_temperature(number, base["from"],
+                                             base["to"])
+            elif category == PAIR_CATEGORY:
+                return None
+            else:
+                result = convert(number, category, base["from"],
+                                 base["to"])
+        except Exception:
+            return None
+        return f"{self._fmt(result)} {base['to']}"
+
+    # --- scratchpad ------------------------------------------------------------
+
+    def _open_scratchpad(self):
+        if self._scratch_win is not None:
+            try:
+                self._scratch_win.lift()
+                self._scratch_box.focus_set()
+                return
+            except tk.TclError:
+                self._scratch_win = None
+        from calculators import scratchpad_results
+        win = ctk.CTkToplevel(self, fg_color=BG)
+        win.title("Scratchpad")
+        win.geometry("680x480")
+        win.transient(self)
+        win.protocol("WM_DELETE_WINDOW",
+                     lambda: (win.destroy(),
+                              setattr(self, "_scratch_win", None)))
+        win.bind("<Escape>", lambda _e: (win.destroy(),
+                                          setattr(self, "_scratch_win",
+                                                  None)))
+        self._scratch_win = win
+        ctk.CTkLabel(
+            win, text="One calculation per line — expressions, "
+                      "conversions (12 mm in m) and variables "
+                      "(d = 12 mm in m, then area = pi * (d/2)^2 · "
+                      "ans = last result).",
+            font=self.font_note, text_color=SECONDARY, anchor="w",
+            justify="left", wraplength=640).pack(fill="x", padx=14,
+                                                 pady=(12, 6))
+        body = ctk.CTkFrame(win, fg_color="transparent")
+        body.pack(fill="both", expand=True, padx=14, pady=(0, 14))
+        box = ctk.CTkTextbox(body, font=self.font_mono, corner_radius=9,
+                             fg_color=CONTROL, border_width=0,
+                             text_color=TEXT, wrap="none")
+        box.pack(side="left", fill="both", expand=True)
+        gutter = ctk.CTkTextbox(body, font=self.font_mono, width=210,
+                                corner_radius=9, fg_color=PANEL,
+                                border_width=0, text_color=SECONDARY,
+                                wrap="none")
+        gutter.pack(side="left", fill="y", padx=(8, 0))
+        self._scratch_box = box
+        saved = self._state.get("scratchpad")
+        if saved:
+            box.insert("1.0", saved)
+
+        def sync_scroll(*_args):
+            gutter.yview_moveto(box.yview()[0])
+
+        def evaluate(_event=None):
+            text = box.get("1.0", "end-1c")
+            self._state["scratchpad"] = text
+            self._save_state()
+            try:
+                lines = scratchpad_results(text)
+            except Exception:
+                lines = []
+            gutter.configure(state="normal")
+            gutter.delete("1.0", "end")
+            gutter.insert("1.0", "\n".join(
+                f"= {line}" if line and not line.startswith("⚠")
+                else line for line in lines))
+            gutter.configure(state="disabled")
+            sync_scroll()
+
+        box.bind("<KeyRelease>", evaluate)
+        box.bind("<MouseWheel>", sync_scroll)
+        evaluate()
+        box.focus_set()
 
     def _fill_today(self):
         for field, widget in self.calc_widgets:
@@ -1571,7 +1947,7 @@ class ConverterApp(ctk.CTk):
     def _open_settings(self):
         win = ctk.CTkToplevel(self, fg_color=BG)
         win.title("Settings")
-        win.geometry("400x520")
+        win.geometry("400x570")
         win.transient(self)
         win.bind("<Escape>", lambda _e: win.destroy())
         ctk.CTkLabel(win, text="Settings", font=self.font_title,
@@ -1634,13 +2010,17 @@ class ConverterApp(ctk.CTk):
             win.destroy(), self._open_profile()))
         refresh()
         ctk.CTkLabel(win, text="Your data — presets, pins, profile, "
-                               "history and inputs all live in one file.",
+                               "notes, history and inputs all live in "
+                               "one file. Your own calculators can be "
+                               "defined in custom_tools.json in the same "
+                               "folder (they load at startup).",
                      font=self.font_note, text_color=SECONDARY, anchor="w",
                      wraplength=360, justify="left").pack(
                          fill="x", padx=16, pady=(14, 4))
         row("Backup", "Export…", self._export_backup)
         row("Restore", "Import…", lambda: self._import_backup(win))
         row("Data file", "Open folder", self._open_data_folder)
+        row("Custom tools", "Open folder", self._open_data_folder)
 
     def _export_backup(self):
         from tkinter import filedialog
@@ -1680,6 +2060,7 @@ class ConverterApp(ctk.CTk):
         self._state = data
         self.pins = data.get("pins", [])
         self.history = data.get("history", [])
+        self.notes = data.get("notes", {})
         self.saved_inputs = data.get("inputs", {})
         self.rates_cache = data.get("rates")
         self.places = data.get("places", 4) \
@@ -2335,7 +2716,13 @@ class ConverterApp(ctk.CTk):
             xs = [p[0] for p in series["points"]]
             ys = [p[1] for p in series["points"]]
             color = self._chart_color(series["color"])
-            ax.plot(xs, ys, color=color, linewidth=2.4,
+            if series.get("style") == "scatter":
+                ax.plot(xs, ys, color=color, linestyle="none",
+                        marker="o", markersize=5,
+                        label=series.get("label") or None)
+                continue
+            style = (0, (5, 4)) if series.get("dashed") else "-"
+            ax.plot(xs, ys, color=color, linewidth=2.4, linestyle=style,
                     label=series.get("label") or None)
             if idx == 0:
                 ax.fill_between(xs, ys, color=color, alpha=0.16)
@@ -2902,50 +3289,18 @@ class ConverterApp(ctk.CTk):
 
     def _update_calc(self):
         spec = MODE_BOOKS[self.mode][self.selection]
-        values = {}
-        valid = True
+        values, valid = self._collect_values()
+        # subtle red border on a field holding unusable input
+        # (empty required fields just show —, as before)
         for field, widget in self.calc_widgets:
-            if field["type"] == "choice":
-                values[field["label"]] = widget.get()
-            elif field["type"] == "date":
-                raw = widget.get().strip()
-                try:
-                    values[field["label"]] = date.fromisoformat(raw)
-                except ValueError:
-                    values[field["label"]] = None
-                    if not field["optional"]:
-                        valid = False
-                if isinstance(widget, ctk.CTkEntry):
-                    bad = values[field["label"]] is None and raw != ""
-                    widget.configure(
-                        border_width=1 if bad else 0,
-                        border_color="#ff453a" if bad else CONTROL)
-            elif field["type"] == "text":
-                values[field["label"]] = widget.get().strip()
-                if not values[field["label"]] and not field["optional"]:
-                    valid = False
-            elif field["type"] == "area":
-                values[field["label"]] = widget.get("1.0", "end-1c").strip()
-                if not values[field["label"]] and not field["optional"]:
-                    valid = False
-            else:
-                raw = widget.get()
-                if raw == "":
-                    values[field["label"]] = None
-                    if not field["optional"]:
-                        valid = False
-                else:
-                    values[field["label"]] = self._num_or_expr(raw)
-                    if values[field["label"]] is None:
-                        valid = False
-                # subtle red border on a field holding unusable input
-                # (empty required fields just show —, as before)
-                if isinstance(widget, ctk.CTkEntry):
-                    bad = values[field["label"]] is None and \
-                        raw.strip() != ""
-                    widget.configure(
-                        border_width=1 if bad else 0,
-                        border_color="#ff453a" if bad else CONTROL)
+            if field["type"] not in ("date", "number") or \
+                    not isinstance(widget, ctk.CTkEntry):
+                continue
+            raw = widget.get()
+            bad = values[field["label"]] is None and raw.strip() != ""
+            widget.configure(
+                border_width=1 if bad else 0,
+                border_color="#ff453a" if bad else CONTROL)
         result = None
         if valid:
             try:
@@ -3037,8 +3392,34 @@ class ConverterApp(ctk.CTk):
         if category == "Temperature":
             return [self._fmt(convert_temperature(values[0], self.from_var.get(), unit))
                     for unit in TEMPERATURE_UNITS]
-        return [self._fmt(convert(values[0], category, self.from_var.get(), unit))
-                for unit in UNITS[category]]
+        texts = [self._fmt(convert(values[0], category, self.from_var.get(), unit))
+                 for unit in UNITS[category]]
+        if category == "Length":
+            inches = convert(values[0], "Length", self.from_var.get(),
+                             "inches")
+            texts.append(self._fractional_inches(inches))
+        return texts
+
+    @staticmethod
+    def _fractional_inches(inches):
+        """A length in inches as workshop fractions: nearest 1/16
+        and nearest 1/32, simplified (5 13/16")."""
+        from fractions import Fraction
+
+        def render(denominator):
+            # round to the nearest multiple of 1/denominator, then
+            # simplify (limit_denominator would give best rational
+            # approximations like 10/27, not true sixteenths)
+            frac = Fraction(round(abs(inches) * denominator), denominator)
+            whole, rem = divmod(frac.numerator, frac.denominator)
+            sign = "-" if inches < 0 and frac else ""
+            if rem == 0:
+                return f"{sign}{whole}\""
+            if whole:
+                return f"{sign}{whole} {rem}/{frac.denominator}\""
+            return f"{sign}{rem}/{frac.denominator}\""
+
+        return f"{render(16)}  ·  {render(32)} (to 1/32)"
 
     def _set_table(self, texts):
         self._last_table_texts = texts
@@ -3593,6 +3974,69 @@ class ConverterApp(ctk.CTk):
             raise ValueError("unsupported expression")
         return walk(tree)
 
+    def _quick_tool_args(self, query):
+        """'ohm 12 0.5' / 'bmi 85 175' / 'esteps 93 100 97.5': a tool
+        name (or the start of one) plus positional numbers for its
+        numeric fields, answered inline. Returns (display, payload)
+        or None."""
+        query = (query or "").strip().lower()
+        tokens = query.split()
+        if len(tokens) < 2:
+            return None
+        books = [(mode, item, MODE_BOOKS[mode][item])
+                 for mode in MODES if mode != "Engineering"
+                 for item in MODE_ITEMS[mode] if item != CURRENCY_ITEM]
+        for k in range(len(tokens) - 1, 0, -1):
+            candidate = " ".join(tokens[:k])
+            rest = tokens[k:]
+            if not all(re.fullmatch(r"-?[\d.]+", t) for t in rest):
+                continue
+            cand_key = re.sub(r"[^a-z0-9]", "", candidate)
+            matches = [entry for entry in books
+                       if entry[1].lower().startswith(candidate)
+                       or re.sub(r"[^a-z0-9]", "",
+                                 entry[1].lower()).startswith(cand_key)]
+            if len(matches) != 1:
+                continue
+            mode, item, spec = matches[0]
+            fields = spec["fields"]
+            if any(f["type"] in ("text", "area", "date")
+                   and not f.get("optional") for f in fields):
+                return None
+            numeric = [f for f in fields if f["type"] == "number"]
+            required = [f for f in numeric if not f["optional"]]
+            if not len(required) <= len(rest) <= len(numeric):
+                return None
+            values = {}
+            for f in fields:
+                if f["type"] == "choice":
+                    values[f["label"]] = f["default"]
+                elif f["type"] == "number":
+                    values[f["label"]] = None
+                elif f["type"] in ("text", "area"):
+                    values[f["label"]] = f.get("default", "")
+                elif f["type"] == "date":
+                    values[f["label"]] = date.today()
+            for f, token in zip(numeric, rest):
+                values[f["label"]] = float(token)
+            try:
+                out = spec["compute"](values, self._fmt)
+            except Exception:
+                return None
+            if out is None:
+                return None
+            headline = f"{out[0]} {out[1]}".strip()
+            snapshot = {}
+            for f in fields:
+                if f["type"] == "date":
+                    continue
+                value = values[f["label"]]
+                snapshot[f["label"]] = "" if value is None else \
+                    f"{value:g}" if isinstance(value, float) else str(value)
+            return (f"{item}: {headline}",
+                    (mode, item, snapshot, headline))
+        return None
+
     def _open_quick(self):
         if self._quick_win is not None:
             try:
@@ -3631,6 +4075,11 @@ class ConverterApp(ctk.CTk):
             query = self._quick_var.get().strip()
             listing.delete(0, "end")
             self._quick_rows = []
+            tool_hit = self._quick_tool_args(query)
+            if tool_hit:
+                listing.insert("end", f"➜  {tool_hit[0]}")
+                self._quick_rows.append(
+                    ("toolargs", tool_hit[1], tool_hit[0]))
             answer = self._quick_answer(query)
             if answer:
                 listing.insert("end", f"➜  {answer[0]}")
@@ -3696,6 +4145,16 @@ class ConverterApp(ctk.CTk):
             self._quick_win = None
             if kind == "item":
                 self._jump_to(payload[0], payload[1])
+            elif kind == "toolargs":
+                mode, item, snapshot, headline = payload
+                shift = _event is not None and (_event.state & 0x1)
+                if shift:
+                    self.clipboard_clear()
+                    self.clipboard_append(headline)
+                else:
+                    self._jump_to(mode, item)
+                    self._apply_snapshot(snapshot)
+                    self.update_result()
             elif kind == "answer" and payload and \
                     payload[0] == "jump-convert":
                 _tag, category, value, from_unit, to_unit = payload

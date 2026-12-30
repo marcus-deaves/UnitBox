@@ -314,7 +314,10 @@ def _compound(v, fmt):
     principal = v["Starting amount (£)"]
     monthly = v["Monthly contribution (£)"] or 0
     rate, years = v["Annual return (%)"], v["Years"]
+    inflation = v.get("Inflation (%)")
     if principal < 0 or years <= 0 or rate <= -100:
+        return None
+    if inflation is not None and inflation <= -100:
         return None
     i, n = rate / 100 / 12, int(years * 12)
     if i == 0:
@@ -323,9 +326,16 @@ def _compound(v, fmt):
         balance = principal * (1 + i) ** n + monthly * (((1 + i) ** n - 1) / i)
     contributed = principal + monthly * n
     no_contrib = principal if i == 0 else principal * (1 + i) ** n
+    if inflation is None:
+        real = "— (add an inflation rate)"
+        note = "Monthly compounding, contributions at month end"
+    else:
+        real = money(balance / (1 + inflation / 100) ** years)
+        note = ("Monthly compounding, contributions at month end · "
+                "real balance is in today's money")
     rows = [money(balance), money(contributed), money(balance - contributed),
-            money(no_contrib)]
-    return money(balance), "", rows, "Monthly compounding, contributions at month end"
+            money(no_contrib), real]
+    return money(balance), "", rows, note
 
 
 def _savings_goal(v, fmt):
@@ -464,8 +474,10 @@ def _cagr(v, fmt):
 MONEY_CALCULATORS = {
     "Compound Interest": {
         "fields": [num("Starting amount (£)"), num("Monthly contribution (£)", optional=True),
-                   num("Annual return (%)"), num("Years")],
-        "rows": ["Final balance", "You put in", "Interest earned", "No contributions"],
+                   num("Annual return (%)"), num("Years"),
+                   num("Inflation (%)", optional=True)],
+        "rows": ["Final balance", "You put in", "Interest earned", "No contributions",
+                 "Real balance (today's £)"],
         "compute": _compound,
     },
     "Savings Goal": {
@@ -646,7 +658,8 @@ def _compound_chart(v):
     if principal is None or years is None or rate is None or years <= 0 or years > 100:
         return None
     i = rate / 100 / 12
-    balance_pts, contrib_pts = [], []
+    inflation = v.get("Inflation (%)")
+    balance_pts, contrib_pts, real_pts = [], [], []
     total_months = int(years * 12)
     months = list(range(0, total_months + 1, 6))
     if months[-1] != total_months:
@@ -658,9 +671,16 @@ def _compound_chart(v):
             balance = principal * (1 + i) ** month + monthly * (((1 + i) ** month - 1) / i)
         balance_pts.append((month / 12, balance))
         contrib_pts.append((month / 12, principal + monthly * month))
+        if inflation:
+            real_pts.append((month / 12,
+                             balance / (1 + inflation / 100) ** (month / 12)))
+    series = [{"points": balance_pts, "color": "accent", "label": "Balance"},
+              {"points": contrib_pts, "color": "#636366", "label": "You put in"}]
+    if real_pts:
+        series.append({"points": real_pts, "color": "#64d2ff",
+                       "label": "Real balance", "dashed": True})
     return {"type": "line", "y_format": "money", "x_unit": "years",
-            "series": [{"points": balance_pts, "color": "accent", "label": "Balance"},
-                       {"points": contrib_pts, "color": "#636366", "label": "You put in"}]}
+            "series": series}
 
 
 def _savings_goal_chart(v):
@@ -1104,10 +1124,38 @@ def _recipe_scaler(v, fmt):
     import re as _re
     from fractions import Fraction
     raw = v["Ingredients"]
-    factor_raw = v["Multiply by"]
-    if not raw or not factor_raw or factor_raw <= 0:
-        return None
-    factor = Fraction(factor_raw).limit_denominator(1000)
+    scale_by = v.get("Scale by") or "Multiplier"
+    factor_raw = v.get("Multiply by")
+    if scale_by == "Multiplier":
+        if not raw or not factor_raw or factor_raw <= 0:
+            return None
+        factor_value = factor_raw
+    else:
+        # pan scaling: the factor is the ratio of pan areas — squared
+        # for round pans, length × width for rectangular ones
+        def pan_area(text_value):
+            if not text_value:
+                return None
+            parts = [p for p in _re.split(r"[xX×]", text_value)
+                     if p.strip()]
+            try:
+                dims = [float(p) for p in parts]
+            except ValueError:
+                return None
+            if scale_by.startswith("Round"):
+                if len(dims) != 1 or dims[0] <= 0:
+                    return None
+                return dims[0] ** 2
+            if len(dims) != 2 or min(dims) <= 0:
+                return None
+            return dims[0] * dims[1]
+
+        from_area = pan_area(v.get("From pan size"))
+        to_area = pan_area(v.get("To pan size"))
+        if not raw or not from_area or not to_area:
+            return None
+        factor_value = to_area / from_area
+    factor = Fraction(factor_value).limit_denominator(1000)
     qty_re = _re.compile(
         r"^\s*(\d+\s+\d+/\d+|\d+/\d+|\d+(?:\.\d+)?)\s*(.*)$")
 
@@ -1153,6 +1201,9 @@ def _recipe_scaler(v, fmt):
     if not rows:
         return None
     note = f"Every quantity × {float(factor):g} — units and wording kept as written"
+    if scale_by != "Multiplier":
+        note = (f"Pan areas scale the recipe × {float(factor):g} — "
+                "units and wording kept as written")
     if len(lines) > 12:
         note += " · first 12 lines only"
     return f"×{float(factor):g}", "scale", rows, note, names
@@ -1195,12 +1246,19 @@ KITCHEN_CALCULATORS = {
     "Recipe Scaler": {
         "fields": [{"label": "Ingredients", "type": "area", "default": "",
                     "optional": False},
-                   num("Multiply by", "2")],
+                   choice("Scale by", ["Multiplier", "Round pan (cm)",
+                                       "Rect pan (cm)"], "Multiplier"),
+                   num("Multiply by", "2", optional=True),
+                   text("From pan size", optional=True),
+                   text("To pan size", optional=True)],
         "rows": [],
         "compute": _recipe_scaler,
         "about": "Paste the whole ingredient list — one per line, amount "
                  "first (200 g flour, 1/2 tsp salt) — pick a factor, and "
-                 "every quantity scales together. Fractions stay fractions.",
+                 "every quantity scales together. Fractions stay "
+                 "fractions. Or scale by pan instead: give the recipe's "
+                 "pan and yours (a diameter in cm, or LxW for a rect "
+                 "pan) and the area ratio does the scaling.",
     },
     "Rice & Pasta": {
         "fields": [choice("Food", ["Rice", "Pasta"]), num("Dry weight (g)")],
@@ -1228,6 +1286,16 @@ def _parse_numbers(raw):
     return nums
 
 
+# two-sided 97.5% Student's t values by degrees of freedom (standard
+# published table); beyond 30 the normal 1.96 is close enough
+_T_975 = {1: 12.706, 2: 4.303, 3: 3.182, 4: 2.776, 5: 2.571, 6: 2.447,
+          7: 2.365, 8: 2.306, 9: 2.262, 10: 2.228, 11: 2.201, 12: 2.179,
+          13: 2.160, 14: 2.145, 15: 2.131, 16: 2.120, 17: 2.110,
+          18: 2.101, 19: 2.093, 20: 2.086, 21: 2.080, 22: 2.074,
+          23: 2.069, 24: 2.064, 25: 2.060, 26: 2.056, 27: 2.052,
+          28: 2.048, 29: 2.045, 30: 2.042}
+
+
 def _statistics(v, fmt):
     import math
     import statistics as _st
@@ -1248,11 +1316,27 @@ def _statistics(v, fmt):
         q1, _med, q3 = _st.quantiles(nums, n=4, method="exclusive")
         q1_text, q3_text, iqr_text = fmt(q1), fmt(q3), fmt(q3 - q1)
     else:
+        q1 = q3 = None
         q1_text = q3_text = iqr_text = "—"
+    if n >= 2:
+        sem = sample_sd / math.sqrt(n)
+        sem_text = fmt(sem)
+        t_crit = _T_975.get(n - 1, 1.96)
+        ci_text = f"{fmt(mean - t_crit * sem)} to {fmt(mean + t_crit * sem)}"
+    else:
+        sem_text = ci_text = "—"
+    if q1 is not None:
+        iqr = q3 - q1
+        low, high = q1 - 1.5 * iqr, q3 + 1.5 * iqr
+        outliers = [x for x in nums if x < low or x > high]
+        outlier_text = ", ".join(fmt(x) for x in outliers) if outliers \
+            else "None"
+    else:
+        outlier_text = "—"
     rows = [fmt(mean), fmt(median), mode_text, fmt(min(nums)),
             fmt(max(nums)), fmt(max(nums) - min(nums)), fmt(sample_sd),
             fmt(math.sqrt(var)), q1_text, q3_text, iqr_text,
-            str(n), fmt(sum(nums))]
+            str(n), fmt(sum(nums)), sem_text, ci_text, outlier_text]
     return fmt(mean), "mean", rows, \
         "Sample std dev divides by n−1 (a sample); population by n (the full set)"
 
@@ -1372,14 +1456,17 @@ MATHS_CALCULATORS = {
         "fields": [text("Numbers")],
         "rows": ["Mean", "Median", "Mode", "Minimum", "Maximum", "Range",
                  "Std dev (sample)", "Std dev (population)", "Q1", "Q3",
-                 "IQR", "Count", "Sum"],
+                 "IQR", "Count", "Sum", "Std error (SEM)",
+                 "95% confidence interval", "Outliers (1.5×IQR)"],
         "compute": _statistics,
         "chart": _statistics_chart,
         "about": "Mean, median, mode, quartiles and both standard "
                  "deviations for a list of numbers — paste them separated "
                  "by commas, spaces or new lines (a column copied from a "
-                 "spreadsheet works). Over 14 values the chart bins them "
-                 "into a histogram.",
+                 "spreadsheet works). It also gives the standard error, "
+                 "a 95% confidence interval for the mean (t-based for "
+                 "small samples) and any outliers beyond 1.5×IQR. Over "
+                 "14 values the chart bins them into a histogram.",
     },
     "Ratio": {
         "fields": [num("First value (A)"), num("Second value (B)"),
@@ -1444,7 +1531,11 @@ def _ohms_law(v, fmt):
     return f"{V:.4g}", "volts", rows, "V = IR and P = VI — give any two, get the rest"
 
 
-FILAMENTS = {"PETG": 1.27, "PLA": 1.24, "ABS": 1.05}
+# Filament densities in g/cm3 (typical published values: PLA 1.24,
+# PETG 1.27, ABS 1.05, TPU 1.21, ASA 1.07, PA6 nylon 1.14,
+# carbon-fibre PETG about 1.30)
+FILAMENTS = {"PETG": 1.27, "PLA": 1.24, "ABS": 1.05, "ASA": 1.07,
+             "TPU": 1.21, "Nylon (PA)": 1.14, "CF-PETG": 1.30}
 # grams per metre of 1.75 mm filament per unit of density (g/cm3):
 # cross-section pi * 0.0875^2 cm2, times 100 cm, shared by both filament
 # calculators so they can never drift apart
@@ -2283,41 +2374,107 @@ SLIDERS = {
 # From the second audit's roadmap: UK-focused money tools, more charts,
 # and the most useful missing calculators in each mode.
 
-def _take_home(v, fmt):
-    salary = v["Gross salary (£)"]
-    pension_pct = v["Pension (%)"] or 0
-    plan = v["Student loan"]
-    if not salary or salary <= 0 or pension_pct < 0 or pension_pct > 100:
-        return None
-    pension = salary * pension_pct / 100
-    pay = salary - pension  # salary-sacrifice style: before tax and NI
+# UK student loan plans, 2025/26: threshold (£/yr), repayment rate and
+# years from the first April repayment until the balance is written off.
+# Shared by UK Take-Home Pay and the Student Loan Projector so the two
+# can never disagree. (Plan 1's real write-off also depends on when the
+# loan was taken out — 25 years is the post-2006 England/Wales rule,
+# simplified here; Plan 2/4/Postgraduate are 30 years, Plan 5 is 40.)
+STUDENT_LOANS = {
+    "Plan 1": {"threshold": 26065, "rate": 0.09, "write_off": 25},
+    "Plan 2": {"threshold": 28470, "rate": 0.09, "write_off": 30},
+    "Plan 4": {"threshold": 32745, "rate": 0.09, "write_off": 30},
+    "Plan 5": {"threshold": 25000, "rate": 0.09, "write_off": 40},
+    "Postgraduate": {"threshold": 21000, "rate": 0.06, "write_off": 30},
+}
+
+# Scottish income tax 2025/26, as (upper limit of taxable income, rate)
+# — taxable income is pay above the personal allowance. Source: the
+# Scottish Rates Resolution S6M-16531 and gov.scot "Scottish Income Tax:
+# rates and bands" (starter 19% to £2,827 of taxable income, basic 20%
+# to £14,921, intermediate 21% to £31,092, higher 42% to £62,430,
+# advanced 45% to £125,140, top 48% above). National Insurance is
+# UK-wide, so Scotland only changes the income tax slice.
+SCOTLAND_BANDS_2025_26 = [(2827, 0.19), (14921, 0.20), (31092, 0.21),
+                          (62430, 0.42), (125140, 0.45),
+                          (float("inf"), 0.48)]
+
+
+def _income_tax_2025_26(pay, region):
+    """Income tax on `pay` (after pension, before NI/loan) for 2025/26."""
     allowance = 12570.0
     if pay > 100000:
         allowance = max(0.0, 12570.0 - (pay - 100000) / 2)
     taxable = max(0.0, pay - allowance)
+    if region == "Scotland":
+        tax, prev = 0.0, 0.0
+        for limit, rate in SCOTLAND_BANDS_2025_26:
+            if taxable > prev:
+                tax += (min(taxable, limit) - prev) * rate
+            prev = limit
+        return tax
     tax = min(taxable, 37700) * 0.20
     limit_40 = 125140 - allowance
     if taxable > 37700:
         tax += (min(taxable, limit_40) - 37700) * 0.40
     if taxable > limit_40:
         tax += (taxable - limit_40) * 0.45
+    return tax
+
+
+def _ni_2025_26(pay):
     ni = 0.0
     if pay > 12570:
         ni += (min(pay, 50270) - 12570) * 0.08
     if pay > 50270:
         ni += (pay - 50270) * 0.02
-    loan = 0.0
-    thresholds = {"Plan 1": (26065, 0.09), "Plan 2": (28470, 0.09),
-                  "Plan 4": (32745, 0.09), "Postgraduate": (21000, 0.06)}
-    if plan in thresholds:
-        threshold, rate = thresholds[plan]
-        loan = max(0.0, pay - threshold) * rate
+    return ni
+
+
+def _take_home(v, fmt):
+    salary = v["Gross salary (£)"]
+    pension_pct = v["Pension (%)"] or 0
+    plan = v["Student loan"]
+    region = v.get("Region") or "England, Wales & NI"
+    bonus = v.get("Bonus / extra pay (£)") or 0
+    if not salary or salary <= 0 or pension_pct < 0 or pension_pct > 100:
+        return None
+    if bonus < 0:
+        return None
+    pension = salary * pension_pct / 100
+    pay = salary - pension  # salary-sacrifice style: before tax and NI
+
+    def deductions(amount):
+        tax = _income_tax_2025_26(amount, region)
+        ni = _ni_2025_26(amount)
+        loan = 0.0
+        if plan in STUDENT_LOANS:
+            spec = STUDENT_LOANS[plan]
+            loan = max(0.0, amount - spec["threshold"]) * spec["rate"]
+        return tax, ni, loan
+
+    tax, ni, loan = deductions(pay)
     net = pay - tax - ni - loan
     rows = [money(salary), money(pension), money(tax), money(ni),
             money(loan), money(net), money(net / 12),
             f"{net / salary * 100:.1f}%"]
-    return money(net / 12), "per month", rows, \
-        "England, Wales & NI rates for 2025/26 · pension as salary sacrifice"
+    if bonus:
+        # the bonus is extra pay on top: pension stays as set on the
+        # base salary, everything else is re-run at salary + bonus and
+        # the difference is what the bonus really pays
+        tax2, ni2, loan2 = deductions(pay + bonus)
+        net2 = pay + bonus - tax2 - ni2 - loan2
+        kept = net2 - net
+        rows += [money(kept), f"{(bonus - kept) / bonus * 100:.1f}%"]
+    else:
+        rows += ["— (no bonus given)", "—"]
+    if region == "Scotland":
+        note = ("Scotland rates for 2025/26 (NI is UK-wide) · "
+                "pension as salary sacrifice")
+    else:
+        note = ("England, Wales & NI rates for 2025/26 · "
+                "pension as salary sacrifice")
+    return money(net / 12), "per month", rows, note
 
 
 def _stamp_duty(v, fmt):
@@ -2526,16 +2683,24 @@ def _print_job_cost(v, fmt):
     watts = v["Printer power (W)"] or 0
     rate = v["Electricity (p/kWh)"]
     rate = 24.5 if rate is None else rate
+    failure = v.get("Failure rate (%)") or 0
+    depreciation_rate = v.get("Printer depreciation (£/hr)") or 0
     if not used or not price or not hours or used <= 0 or spool <= 0 \
             or hours <= 0:
         return None
+    if failure < 0 or failure >= 100 or depreciation_rate < 0:
+        return None
     filament = price * used / spool
     electricity = watts / 1000 * hours * rate / 100
-    total = filament + electricity
-    rows = [money(filament), money(electricity), money(total),
-            money(total / hours)]
-    return money(total), "total", rows, \
-        "Filament at spool price, electricity at your rate — the honest cost of a print"
+    depreciation = depreciation_rate * hours
+    subtotal = filament + electricity + depreciation
+    # the honest figure: failed prints cost the same as good ones, so
+    # the cost of one successful print carries its share of failures
+    per_good = subtotal / (1 - failure / 100)
+    rows = [money(filament), money(electricity), money(depreciation),
+            money(per_good)]
+    return money(per_good), "per successful print", rows, \
+        "Filament, electricity and depreciation, spread over the prints that succeed"
 
 
 def _fuel_economy(v, fmt):
@@ -2632,15 +2797,20 @@ def _quadratic_chart(v):
 MONEY_CALCULATORS["UK Take-Home Pay"] = {
     "fields": [num("Gross salary (£)"), num("Pension (%)", optional=True),
                choice("Student loan", ["None", "Plan 1", "Plan 2", "Plan 4",
-                                       "Postgraduate"], "None")],
+                                       "Plan 5", "Postgraduate"], "None"),
+               choice("Region", ["England, Wales & NI", "Scotland"],
+                      "England, Wales & NI"),
+               num("Bonus / extra pay (£)", optional=True)],
     "rows": ["Gross salary", "Pension", "Income tax", "National Insurance",
              "Student loan", "Take-home (year)", "Take-home (month)",
-             "You keep"],
+             "You keep", "Of the bonus you keep", "Bonus marginal rate"],
     "compute": _take_home,
     "about": "What a salary actually pays after income tax, National "
-             "Insurance, an optional pension and student loan — England, "
-             "Wales & NI rates for 2025/26, pension treated as salary "
-             "sacrifice. The number to compare graduate schemes with.",
+             "Insurance, an optional pension and student loan — 2025/26 "
+             "rates for England, Wales & NI or Scotland, pension treated "
+             "as salary sacrifice. Add a bonus to see what a bonus "
+             "really pays after its marginal tax, NI and loan slice. "
+             "The number to compare graduate schemes with.",
 }
 MONEY_CALCULATORS["Stamp Duty"] = {
     "fields": [num("Property price (£)"),
@@ -2735,12 +2905,17 @@ WORKSHOP_CALCULATORS["Print Job Cost"] = {
     "fields": [num("Filament used (g)"), num("Spool price (£)"),
                num("Spool weight (g)", "1000"), num("Print time (hours)"),
                num("Printer power (W)", optional=True),
-               num("Electricity (p/kWh)", optional=True)],
-    "rows": ["Filament cost", "Electricity cost", "Total cost",
-             "Cost per hour"],
+               num("Electricity (p/kWh)", optional=True),
+               num("Failure rate (%)", optional=True),
+               num("Printer depreciation (£/hr)", optional=True)],
+    "rows": ["Filament cost", "Electricity cost", "Depreciation",
+             "Cost per successful print"],
     "compute": _print_job_cost,
     "about": "The honest cost of one 3D print: filament at spool price "
-             "plus the electricity, at your rate (24.5p/kWh if blank).",
+             "plus the electricity, at your rate (24.5p/kWh if blank). "
+             "Add a failure rate and a depreciation rate (printer price "
+             "÷ its expected life in hours) and the headline becomes "
+             "what one successful print really costs.",
 }
 WORKSHOP_CALCULATORS["Fuel Economy"] = {
     "fields": [choice("Given in", ["UK mpg", "US mpg", "L/100 km",
@@ -3648,3 +3823,923 @@ MONEY_CALCULATORS["Net Worth"] = {
     "about": "The whole balance sheet on one screen: what you own, "
              "what you owe, and the rate you're moving at.",
 }
+
+
+# ------------------------------------------------------- 2027 feature build
+# Ten new tools (Workshop engineering set, Section Properties, Linear
+# Regression, Student Loan Projector, Roast Timer), plus the scratchpad
+# evaluator and the custom-tools loader used by the GUI platform
+# features.
+
+# --- ISO metric threads -------------------------------------------------
+# ISO 261 coarse and first-choice fine pitches. Everything else is
+# computed from the ISO 68-1 basic profile: pitch dia d2 = d − 0.649519P,
+# nut minor D1 = d − 1.082532P, bolt minor d3 = d − 1.226869P, tensile
+# stress area As = pi/4 × ((d2 + d3)/2)^2 (the ISO 898-1 formula, which
+# reproduces its tabulated As to the given precision: M6 20.1, M8 36.6,
+# M10 58.0, M12 84.3 mm²). Tap drills are the standard cutting-tap drills
+# (d − P rounded to the usual drill size: M8 6.8, M12 10.2).
+THREADS = {
+    "M1.6": (1.6, 0.35, 0.20), "M2": (2.0, 0.40, 0.25),
+    "M2.5": (2.5, 0.45, 0.35), "M3": (3.0, 0.50, 0.35),
+    "M3.5": (3.5, 0.60, 0.35), "M4": (4.0, 0.70, 0.50),
+    "M5": (5.0, 0.80, 0.50), "M6": (6.0, 1.00, 0.75),
+    "M8": (8.0, 1.25, 1.00), "M10": (10.0, 1.50, 1.25),
+    "M12": (12.0, 1.75, 1.25), "M14": (14.0, 2.00, 1.50),
+    "M16": (16.0, 2.00, 1.50), "M18": (18.0, 2.50, 2.00),
+    "M20": (20.0, 2.50, 1.50), "M24": (24.0, 3.00, 2.00),
+    "M30": (30.0, 3.50, 2.00), "M36": (36.0, 4.00, 3.00),
+}
+# ISO 273 clearance holes (close / medium / free) per size
+THREAD_CLEARANCE = {
+    "M1.6": (1.7, 1.8, 2.0), "M2": (2.2, 2.4, 2.7),
+    "M2.5": (2.7, 2.9, 3.2), "M3": (3.2, 3.4, 3.6),
+    "M3.5": (3.7, 3.9, 4.2), "M4": (4.3, 4.5, 4.8),
+    "M5": (5.3, 5.5, 5.8), "M6": (6.4, 6.6, 7.0),
+    "M8": (8.4, 9.0, 10.0), "M10": (10.5, 11.0, 12.0),
+    "M12": (13.0, 13.5, 14.5), "M14": (15.0, 15.5, 16.5),
+    "M16": (17.0, 17.5, 18.5), "M18": (19.0, 20.0, 21.0),
+    "M20": (21.0, 22.0, 24.0), "M24": (25.0, 26.0, 28.0),
+    "M30": (31.0, 32.0, 35.0), "M36": (37.0, 39.0, 42.0),
+}
+# Hole diameters for common heat-set inserts (Ruthex-style knurled
+# brass inserts, as designed into printed parts); sizes not listed are
+# uncommon as inserts
+INSERT_HOLES = {"M2": 3.2, "M2.5": 3.6, "M3": 4.0, "M4": 5.6,
+                "M5": 6.3, "M6": 7.9, "M8": 9.6}
+
+
+def _thread_dims(diameter, pitch):
+    """(pitch dia, nut minor, bolt minor, stress area) for d × P."""
+    import math
+    d2 = diameter - 0.649519 * pitch
+    d1 = diameter - 1.082532 * pitch
+    d3 = diameter - 1.226869 * pitch
+    stress_area = math.pi / 4 * ((d2 + d3) / 2) ** 2
+    return d2, d1, d3, stress_area
+
+
+def _thread_tap(v, fmt):
+    size = v["Size"]
+    diameter, coarse, fine = THREADS[size]
+    pitch = coarse if v["Pitch"] == "Coarse" else fine
+    _d2, minor, _d3, _as = _thread_dims(diameter, pitch)
+    # standard cutting-tap drill: d − P rounded to the stocked size
+    tap = round((diameter - pitch) * 10) / 10
+    fits = {"Close": 0, "Medium": 1, "Free": 2}
+    clearance = THREAD_CLEARANCE[size][fits[v["Fit"]]]
+    insert = INSERT_HOLES.get(size)
+    rows = [f"{pitch:g} mm", f"{minor:.2f} mm", f"{clearance:g} mm",
+            f"{tap:g} mm",
+            f"{insert:g} mm" if insert else "— (uncommon)"]
+    return f"{tap:g}", "mm tap drill", rows, \
+        "Tap drill = diameter − pitch · printed self-tap pilots use the tap drill size"
+
+
+def _bolt_torque(v, fmt):
+    # ISO 898-1 proof load stresses (MPa): the stress a bolt can carry
+    # repeatedly without permanent stretch. A2-70 is from ISO 3506.
+    proof_stress = {"4.6": 225.0, "8.8": 580.0, "10.9": 830.0,
+                    "12.9": 970.0, "A2-70": 450.0}
+    diameter, coarse, _fine = THREADS[v["Nominal diameter"]]
+    _d2, _d1, _d3, stress_area = _thread_dims(diameter, coarse)
+    condition = v["Condition"]
+    k_factors = {"Dry steel (K = 0.20)": 0.20, "Light oil (K = 0.15)": 0.15,
+                 "Anti-seize (K = 0.12)": 0.12}
+    if condition == "Custom":
+        k = v.get("Custom K")
+        if k is None or k <= 0:
+            return None
+    else:
+        k = k_factors[condition]
+    pct = v["Target proof load (%)"]
+    if pct is None or pct <= 0 or pct > 100:
+        return None
+    proof_load = proof_stress[v["Property class"]] * stress_area  # N
+    preload = proof_load * pct / 100
+    torque = k * (diameter / 1000) * preload  # nut factor: T = K·d·F
+    rows = [f"{torque * 0.737562:.4g}", f"{preload / 1000:.4g}",
+            f"{proof_load / 1000:.4g}", f"{stress_area:.4g}"]
+    return f"{torque:.4g}", "N·m", rows, \
+        "T = K·d·F — the K factor scatters ±25% in practice, so torque is an indirect measure of clamp load"
+
+
+def _gear_ratio(v, fmt):
+    z1, z2 = v["Driver teeth (Z1)"], v["Driven teeth (Z2)"]
+    if not z1 or not z2 or z1 <= 0 or z2 <= 0:
+        return None
+    module = v.get("Module (mm)")
+    rpm_in = v.get("Input speed (rpm)")
+    torque_in = v.get("Input torque (N·m)")
+    eff = v.get("Efficiency (%)")
+    eff = 95.0 if eff is None else eff
+    if eff <= 0 or eff > 100:
+        return None
+    ratio = z2 / z1
+    rows = [f"{z2:g} : {z1:g}"]
+    rows.append(f"{rpm_in * z1 / z2:.4g} rpm" if rpm_in else "—")
+    rows.append(f"{torque_in * ratio * eff / 100:.4g} N·m"
+                if torque_in else "—")
+    if module:
+        rows += [f"{module * z1:.4g} mm", f"{module * z2:.4g} mm",
+                 f"{module * (z1 + z2) / 2:.4g} mm"]
+    else:
+        rows += ["—", "—", "—"]
+    return f"{ratio:.4g}", ": 1", rows, \
+        "Output torque assumes the mesh efficiency; pitch diameters need the module"
+
+
+def _volumetric_flow(v, fmt):
+    import math
+    nozzle = v["Nozzle (mm)"]
+    height = v["Layer height (mm)"]
+    speed = v["Print speed (mm/s)"]
+    if not nozzle or not height or not speed or min(nozzle, height, speed) <= 0:
+        return None
+    width = v.get("Line width (mm)") or nozzle * 1.1
+    max_flow = v.get("Hotend max flow (mm³/s)") or 15.0
+    if width <= 0 or max_flow <= 0:
+        return None
+    section = height * width
+    flow = speed * section
+    feed = flow / (math.pi * 0.875 ** 2)  # 1.75 mm filament cross-section
+    rows = [f"{max_flow / section:.4g}", f"{feed:.4g}",
+            f"{flow / max_flow * 100:.4g}", f"{section:.4g}"]
+    return f"{flow:.4g}", "mm³/s", rows, \
+        "Flow = speed × layer height × line width — real limits vary with temperature and filament"
+
+
+def _volumetric_flow_chart(v):
+    result = _volumetric_flow(v, None)
+    if result is None:
+        return None
+    pct = float(result[2][2])
+    hi = max(150.0, pct * 1.15)
+    return _gauge(0, hi, [(50, "#2eb5a6", "Comfortable"),
+                          (80, "#ffcc00", "Near limit"),
+                          (100, "#ff9f0a", "At limit"),
+                          (hi, "#ff453a", "Over limit")], pct)
+
+
+# yield strength (MPa) and Young's modulus (MPa); printed plastics are
+# typical published tensile values for FDM parts — layer direction and
+# infill move them a lot
+STRESS_MATERIALS = {
+    "Mild steel (S275)": (275.0, 200000.0),
+    "Aluminium 6061-T6": (276.0, 68900.0),
+    "Titanium Ti-6Al-4V": (880.0, 113800.0),
+    "PLA (printed)": (50.0, 3500.0),
+    "PETG (printed)": (45.0, 2100.0),
+}
+
+
+def _stress_strain(v, fmt):
+    force, area = v["Load F (N)"], v["Area A (mm²)"]
+    if not force or not area or force <= 0 or area <= 0:
+        return None
+    if v["Material"] == "Custom":
+        yield_mpa = v.get("Custom yield (MPa)")
+        e_gpa = v.get("Custom E (GPa)")
+        if not yield_mpa or not e_gpa or yield_mpa <= 0 or e_gpa <= 0:
+            return None
+        modulus = e_gpa * 1000
+    else:
+        yield_mpa, modulus = STRESS_MATERIALS[v["Material"]]
+    stress = force / area
+    safety = yield_mpa / stress
+    strain = stress / modulus
+    length = v.get("Length L₀ (mm)")
+    elongation = f"{strain * length:.4g} mm" if length else "—"
+    if safety < 1:
+        status = "Yielding — over stress"
+    elif safety < 1.5:
+        status = "Low margin"
+    elif safety < 3:
+        status = "OK"
+    else:
+        status = "Comfortably safe"
+    rows = [f"{safety:.4g}", f"{strain:.4g}", elongation, status]
+    return f"{stress:.4g}", "MPa", rows, \
+        "Static uniaxial tension only — buckling, fatigue and stress concentrations not included"
+
+
+def _stress_chart(v):
+    result = _stress_strain(v, None)
+    if result is None:
+        return None
+    safety = float(result[2][0])
+    return _gauge(0, 5, [(1, "#ff453a", "Yielding"),
+                         (1.5, "#ff9f0a", "Low margin"),
+                         (3, "#ffcc00", "OK"),
+                         (5, "#2eb5a6", "Comfortable")],
+                  min(safety, 5.0))
+
+
+def _beam_calc(v):
+    """Shared beam maths: returns a dict of results or None."""
+    support, load_kind = v["Support"], v["Load type"]
+    load = v["Load (N or N/m)"]
+    span = v["Span L (m)"]
+    e_gpa = v["Young's modulus E (GPa)"]
+    inertia = v["Second moment I (mm⁴)"]
+    if not load or not span or not e_gpa or not inertia:
+        return None
+    if load <= 0 or span <= 0 or e_gpa <= 0 or inertia <= 0:
+        return None
+    ei = e_gpa * 1e9 * inertia * 1e-12  # Pa × m⁴
+    L = span
+    if support == "Simply supported" and load_kind == "Point load":
+        # point load at mid-span
+        defl = load * L ** 3 / (48 * ei)
+        moment, shear = load * L / 4, load / 2
+        reactions = f"{load / 2:.4g} N each end"
+
+        def curve(x):
+            return load * x * (3 * L * L - 4 * x * x) / (48 * ei) \
+                if x <= L / 2 else load * (L - x) * \
+                (3 * L * L - 4 * (L - x) ** 2) / (48 * ei)
+    elif support == "Simply supported":
+        defl = 5 * load * L ** 4 / (384 * ei)
+        moment, shear = load * L * L / 8, load * L / 2
+        reactions = f"{load * L / 2:.4g} N each end"
+
+        def curve(x):
+            return load * x * (L ** 3 - 2 * L * x * x + x ** 3) / (24 * ei)
+    elif load_kind == "Point load":
+        # cantilever, point load at the free end
+        defl = load * L ** 3 / (3 * ei)
+        moment, shear = load * L, load
+        reactions = f"{load:.4g} N at the wall"
+
+        def curve(x):
+            return load * x * x * (3 * L - x) / (6 * ei)
+    else:
+        defl = load * L ** 4 / (8 * ei)
+        moment, shear = load * L * L / 2, load * L
+        reactions = f"{load * L:.4g} N at the wall"
+
+        def curve(x):
+            return load * x * x * (x * x - 4 * L * x + 6 * L * L) / (24 * ei)
+    points = [(L * i / 40, -curve(L * i / 40) * 1000) for i in range(41)]
+    return {"deflection_mm": defl * 1000, "moment": moment,
+            "shear": shear, "reactions": reactions, "points": points,
+            "span": L}
+
+
+def _beam_bending(v, fmt):
+    beam = _beam_calc(v)
+    if beam is None:
+        return None
+    defl = beam["deflection_mm"]
+    ratio = beam["span"] * 1000 / defl if defl > 0 else float("inf")
+    rows = [f"{beam['moment']:.4g} N·m", f"{beam['shear']:.4g} N",
+            beam["reactions"], f"L/{ratio:.0f}"]
+    return f"{defl:.4g}", "mm max deflection", rows, \
+        "Euler–Bernoulli: linear-elastic, small deflections, prismatic beam; shear deformation ignored"
+
+
+def _beam_chart(v):
+    beam = _beam_calc(v)
+    if beam is None:
+        return None
+    return {"type": "line", "x_unit": "m",
+            "series": [{"points": beam["points"], "color": "accent",
+                        "label": "Deflection (mm)"}]}
+
+
+WORKSHOP_CALCULATORS["Thread & Tap Drill"] = {
+    "fields": [choice("Size", list(THREADS), "M6"),
+               choice("Pitch", ["Coarse", "Fine"], "Coarse"),
+               choice("Fit", ["Close", "Medium", "Free"], "Medium")],
+    "rows": ["Pitch", "Minor dia (nut)", "Clearance hole",
+             "Self-tap pilot (3D print)", "Heat-set insert hole"],
+    "compute": _thread_tap,
+    "about": "ISO metric thread data without the PDF chart: tap drill, "
+             "minor diameter and ISO 273 clearance holes, plus the "
+             "pilot sizes for self-tapping into a printed boss and for "
+             "heat-set inserts. Printed tolerances vary with "
+             "calibration and shrinkage — test one hole before a run.",
+}
+WORKSHOP_CALCULATORS["Bolt Torque & Preload"] = {
+    "fields": [choice("Nominal diameter", ["M3", "M4", "M5", "M6", "M8",
+                                           "M10", "M12", "M16", "M20"],
+                      "M8"),
+               choice("Property class", ["4.6", "8.8", "10.9", "12.9",
+                                         "A2-70"], "8.8"),
+               choice("Condition", ["Dry steel (K = 0.20)",
+                                    "Light oil (K = 0.15)",
+                                    "Anti-seize (K = 0.12)", "Custom"],
+                      "Dry steel (K = 0.20)"),
+               num("Custom K", optional=True),
+               num("Target proof load (%)", "75")],
+    "rows": ["Torque (lb-ft)", "Target preload", "Proof load",
+             "Stress area As"],
+    "compute": _bolt_torque,
+    "about": "Tightening torque from the nut-factor method, T = K·d·F, "
+             "aiming at a percentage of the bolt's ISO 898-1 proof "
+             "load. Preload is what actually clamps the joint — "
+             "torque is only a proxy for it.",
+}
+WORKSHOP_CALCULATORS["Gear Ratio"] = {
+    "fields": [num("Driver teeth (Z1)"), num("Driven teeth (Z2)"),
+               num("Module (mm)", optional=True),
+               num("Input speed (rpm)", optional=True),
+               num("Input torque (N·m)", optional=True),
+               num("Efficiency (%)", "95", optional=True)],
+    "rows": ["Teeth ratio", "Output speed", "Output torque",
+             "Pitch dia d1", "Pitch dia d2", "Centre distance"],
+    "compute": _gear_ratio,
+    "about": "Spur gear pair maths: ratio, output speed and torque "
+             "(with mesh efficiency), and — with the module — pitch "
+             "diameters and centre distance. For printed gearboxes "
+             "and drivetrain sizing.",
+}
+WORKSHOP_CALCULATORS["Volumetric Flow"] = {
+    "fields": [num("Nozzle (mm)", "0.4"), num("Layer height (mm)"),
+               num("Line width (mm)", optional=True),
+               num("Print speed (mm/s)"),
+               num("Hotend max flow (mm³/s)", optional=True)],
+    "rows": ["Max safe speed (mm/s)", "Filament feed (mm/s)",
+             "% of hotend limit", "Extrusion cross-section (mm²)"],
+    "compute": _volumetric_flow,
+    "chart": _volumetric_flow_chart,
+    "about": "The volumetric extrusion rate a slicer profile demands, "
+             "against what the hotend can melt (about 15 mm³/s for a "
+             "standard hotend, if you leave it blank). Past 100% the "
+             "extruder slips and the print under-extrudes — this is "
+             "the speed limit that actually matters.",
+}
+WORKSHOP_CALCULATORS["Stress & Safety Factor"] = {
+    "fields": [num("Load F (N)"), num("Area A (mm²)"),
+               num("Length L₀ (mm)", optional=True),
+               choice("Material", list(STRESS_MATERIALS) + ["Custom"],
+                      "Mild steel (S275)"),
+               num("Custom yield (MPa)", optional=True),
+               num("Custom E (GPa)", optional=True)],
+    "rows": ["Safety factor", "Strain", "Elongation", "Status"],
+    "compute": _stress_strain,
+    "chart": _stress_chart,
+    "about": "Uniaxial stress, strain and factor of safety against "
+             "yield for common metals and printed plastics. The "
+             "first-pass check before a part carries a real load.",
+}
+WORKSHOP_CALCULATORS["Beam Bending"] = {
+    "fields": [choice("Support", ["Simply supported", "Cantilever"]),
+               choice("Load type", ["Point load", "Uniform (UDL)"]),
+               num("Load (N or N/m)"), num("Span L (m)"),
+               num("Young's modulus E (GPa)", "200"),
+               num("Second moment I (mm⁴)")],
+    "rows": ["Max bending moment", "Max shear", "Reactions",
+             "Span / deflection"],
+    "compute": _beam_bending,
+    "chart": _beam_chart,
+    "about": "Euler–Bernoulli deflection for the four textbook cases "
+             "(point load at mid-span or the cantilever tip, or a "
+             "uniform load). Get I from Section Properties in Maths "
+             "and chain it straight in.",
+}
+
+
+# --- Section Properties (Maths) ------------------------------------------
+
+def _section_properties(v, fmt):
+    import math
+    shape = v["Shape"]
+    b = v["Width b (mm)"]
+    h = v.get("Height h (mm)")
+    t = v.get("Thickness t (mm)")
+    if not b or b <= 0:
+        return None
+    if shape == "Solid circle":
+        area = math.pi * b * b / 4
+        ix = iy = math.pi * b ** 4 / 64
+        h = b
+    elif shape == "Tube / pipe":
+        if not t or t <= 0 or 2 * t >= b:
+            return None
+        inner = b - 2 * t
+        area = math.pi * (b * b - inner * inner) / 4
+        ix = iy = math.pi * (b ** 4 - inner ** 4) / 64
+        h = b
+    elif shape == "Rectangle":
+        if not h or h <= 0:
+            return None
+        area = b * h
+        ix = b * h ** 3 / 12
+        iy = h * b ** 3 / 12
+    elif shape == "Hollow box":
+        if not h or not t or h <= 0 or t <= 0 or 2 * t >= min(b, h):
+            return None
+        area = b * h - (b - 2 * t) * (h - 2 * t)
+        ix = (b * h ** 3 - (b - 2 * t) * (h - 2 * t) ** 3) / 12
+        iy = (h * b ** 3 - (h - 2 * t) * (b - 2 * t) ** 3) / 12
+    else:  # I-beam: one thickness for flanges and web (a simplification)
+        if not h or not t or h <= 0 or t <= 0 or 2 * t >= h or t >= b:
+            return None
+        area = b * h - (b - t) * (h - 2 * t)
+        ix = (b * h ** 3 - (b - t) * (h - 2 * t) ** 3) / 12
+        iy = (2 * t * b ** 3 + (h - 2 * t) * t ** 3) / 12
+    zx = ix / (h / 2)
+    rx = math.sqrt(ix / area)
+    rows = [f"{iy:.4g}", f"{area:.4g}", f"{zx:.4g}", f"{rx:.4g}"]
+    return f"{ix:.4g}", "mm⁴", rows, \
+        "Centroidal axes · the I-beam assumes one thickness for flange and web"
+
+
+def _parse_pairs(raw):
+    """Parse 'x, y' lines (comma, space or semicolon separated)."""
+    import re as _re
+    if not raw:
+        return None
+    pairs = []
+    for line in raw.replace(";", "\n").splitlines():
+        parts = [p for p in _re.split(r"[,\s]+", line.strip()) if p]
+        if not parts:
+            continue
+        if len(parts) != 2:
+            return None
+        try:
+            pairs.append((float(parts[0]), float(parts[1])))
+        except ValueError:
+            return None
+    return pairs or None
+
+
+def _regression_fit(v):
+    import statistics as _st
+    pairs = _parse_pairs(v.get("Data pairs (x, y)"))
+    if not pairs or len(pairs) < 2:
+        return None
+    xs = [p[0] for p in pairs]
+    ys = [p[1] for p in pairs]
+    try:
+        slope, intercept = _st.linear_regression(xs, ys)
+        r = _st.correlation(xs, ys)
+    except Exception:
+        return None  # all x the same: no line to fit
+    return {"pairs": pairs, "slope": slope, "intercept": intercept,
+            "r": r}
+
+
+def _linear_regression(v, fmt):
+    fit = _regression_fit(v)
+    if fit is None:
+        return None
+    slope, intercept, r = fit["slope"], fit["intercept"], fit["r"]
+    predict_x = v.get("Predict at x")
+    predicted = f"{slope * predict_x + intercept:.4g}" \
+        if predict_x is not None else "—"
+    sign = "+" if intercept >= 0 else "−"
+    headline = f"y = {slope:.4g}x {sign} {abs(intercept):.4g}"
+    rows = [f"{slope:.4g}", f"{intercept:.4g}", f"{r * r:.4g}",
+            f"{r:.4g}", str(len(fit["pairs"])), predicted]
+    return headline, "", rows, \
+        "Least-squares fit · R² is the share of the y variance the line explains"
+
+
+def _regression_chart(v):
+    fit = _regression_fit(v)
+    if fit is None:
+        return None
+    xs = [p[0] for p in fit["pairs"]]
+    lo, hi = min(xs), max(xs)
+    span = (hi - lo) or 1
+    line = [(lo - span * 0.05,
+             fit["slope"] * (lo - span * 0.05) + fit["intercept"]),
+            (hi + span * 0.05,
+             fit["slope"] * (hi + span * 0.05) + fit["intercept"])]
+    points = sorted(fit["pairs"])
+    return {"type": "line",
+            "series": [{"points": points, "color": "#636366",
+                        "label": "Data", "style": "scatter"},
+                       {"points": line, "color": "accent",
+                        "label": "Best fit"}]}
+
+
+MATHS_CALCULATORS["Section Properties"] = {
+    "fields": [choice("Shape", ["Rectangle", "Hollow box", "Solid circle",
+                                "Tube / pipe", "I-beam"], "Rectangle"),
+               num("Width b (mm)"), num("Height h (mm)", optional=True),
+               num("Thickness t (mm)", optional=True)],
+    "rows": ["Second moment Iy (mm⁴)", "Area (mm²)",
+             "Section modulus Zx (mm³)", "Radius of gyration rx (mm)"],
+    "compute": _section_properties,
+    "about": "Area, second moment of area, section modulus and radius "
+             "of gyration for standard cross-sections. The Ix it "
+             "produces chains straight into Beam Bending in Workshop.",
+}
+MATHS_CALCULATORS["Linear Regression"] = {
+    "fields": [{"label": "Data pairs (x, y)", "type": "area",
+                "default": "", "optional": False},
+               num("Predict at x", optional=True)],
+    "rows": ["Slope", "Intercept", "R²", "Pearson r", "Points",
+             "Predicted y"],
+    "compute": _linear_regression,
+    "chart": _regression_chart,
+    "about": "Least-squares line of best fit for pasted lab data — one "
+             "'x, y' pair per line. Gives the equation, R² and an "
+             "optional prediction, with the data and the line plotted.",
+}
+
+
+# --- Student Loan Projector (Money) ---------------------------------------
+
+def _student_loan_sim(v):
+    balance0 = v["Balance (£)"]
+    salary0 = v["Starting salary (£)"]
+    growth = v.get("Salary growth (%/yr)") or 0
+    interest = v.get("Interest rate (%)")
+    interest = 4.3 if interest is None else interest
+    plan = STUDENT_LOANS[v["Plan"]]
+    if not balance0 or not salary0 or balance0 <= 0 or salary0 <= 0:
+        return None
+    if growth < -50 or interest < 0:
+        return None
+    balance, salary, total, years = balance0, salary0, 0.0, 0
+    first_monthly = max(0.0, salary0 - plan["threshold"]) * plan["rate"] / 12
+    series_balance = [(0, balance0)]
+    series_paid = [(0, 0.0)]
+    while years < plan["write_off"] and balance > 0:
+        balance *= 1 + interest / 100
+        repayment = min(balance,
+                        max(0.0, salary - plan["threshold"]) * plan["rate"])
+        balance -= repayment
+        total += repayment
+        years += 1
+        salary *= 1 + growth / 100
+        series_balance.append((years, balance))
+        series_paid.append((years, total))
+    return {"total": total, "years": years, "balance": balance,
+            "cleared": balance <= 0, "first_monthly": first_monthly,
+            "series_balance": series_balance, "series_paid": series_paid,
+            "plan": v["Plan"]}
+
+
+def _student_loan(v, fmt):
+    sim = _student_loan_sim(v)
+    if sim is None:
+        return None
+    outcome = "Cleared" if sim["cleared"] else "Written off"
+    written_off = money(sim["balance"]) if not sim["cleared"] else "£0.00"
+    rows = [outcome, str(sim["years"]), written_off,
+            money(sim["first_monthly"])]
+    return money(sim["total"]), "repaid in total", rows, \
+        "Thresholds and interest held constant — real thresholds move with earnings and rates with RPI"
+
+
+def _student_loan_chart(v):
+    sim = _student_loan_sim(v)
+    if sim is None:
+        return None
+    return {"type": "line", "y_format": "money", "x_unit": "years",
+            "series": [{"points": sim["series_balance"], "color": "accent",
+                        "label": "Balance"},
+                       {"points": sim["series_paid"], "color": "#636366",
+                        "label": "Repaid so far"}]}
+
+
+MONEY_CALCULATORS["Student Loan Projector"] = {
+    "fields": [num("Balance (£)"), num("Starting salary (£)"),
+               num("Salary growth (%/yr)", "3", optional=True),
+               choice("Plan", ["Plan 1", "Plan 2", "Plan 4", "Plan 5",
+                               "Postgraduate"], "Plan 5"),
+               num("Interest rate (%)", "4.3", optional=True)],
+    "rows": ["Outcome", "Years repaying", "Written off",
+             "First-year monthly payment"],
+    "compute": _student_loan,
+    "chart": _student_loan_chart,
+    "about": "Year-by-year projection of a UK student loan at 2025/26 "
+             "thresholds: what you'd repay in total, whether it "
+             "clears, and what gets written off at the end of the "
+             "term (Plan 5: 40 years — most Plan 5 borrowers never "
+             "clear it, which is why it behaves like a graduate tax).",
+}
+
+
+# --- Roast timer (Kitchen) -------------------------------------------------
+# Standard UK roasting guidance (the charts printed by butchers and
+# the FSA-style advice): minutes per kilo plus a base time at 180 °C.
+# Core temperatures are the usual serving targets — poultry is always
+# cooked through to 74 °C; beef and lamb vary with doneness.
+ROASTS = {
+    "Whole chicken": {"per_kg": 45, "base": 20, "oven": 180, "fan": 160,
+                      "core": 74, "rest": 15},
+    "Turkey": {"per_kg": 45, "base": 20, "oven": 180, "fan": 160,
+               "core": 74, "rest": 30},
+    "Pork shoulder": {"per_kg": 70, "base": 35, "oven": 180, "fan": 160,
+                      "core": 75, "rest": 15},
+    "Beef sirloin / rib": {
+        "per_kg": {"Rare": 40, "Medium-rare": 50, "Medium": 60,
+                   "Well-done": 70},
+        "base": {"Rare": 20, "Medium-rare": 20, "Medium": 25,
+                 "Well-done": 30},
+        "oven": 180, "fan": 160,
+        "core": {"Rare": 50, "Medium-rare": 55, "Medium": 60,
+                 "Well-done": 70},
+        "rest": 20},
+    "Lamb leg": {
+        "per_kg": {"Rare": 40, "Medium-rare": 45, "Medium": 50,
+                   "Well-done": 60},
+        "base": {"Rare": 20, "Medium-rare": 20, "Medium": 25,
+                 "Well-done": 30},
+        "oven": 180, "fan": 160,
+        "core": {"Rare": 55, "Medium-rare": 58, "Medium": 60,
+                 "Well-done": 70},
+        "rest": 15},
+}
+
+
+def _roast_time(v, fmt):
+    cut = ROASTS[v["Cut"]]
+    weight = v["Weight (kg)"]
+    if not weight or weight <= 0:
+        return None
+    doneness = v["Doneness"]
+    per_kg = cut["per_kg"][doneness] if isinstance(cut["per_kg"], dict) \
+        else cut["per_kg"]
+    base = cut["base"][doneness] if isinstance(cut["base"], dict) \
+        else cut["base"]
+    core = cut["core"][doneness] if isinstance(cut["core"], dict) \
+        else cut["core"]
+    minutes = int(round(per_kg * weight + base))
+    serve = v.get("Serve at (HH:MM)")
+    put_in = "—"
+    if serve:
+        parsed = _parse_time_text(serve)
+        if parsed is not None:
+            start = (parsed - minutes - cut["rest"]) % (24 * 3600)
+            put_in = _fmt_clock(start)
+    rows = [f"{cut['oven']} °C / {cut['fan']} °C fan", f"{core} °C",
+            f"{cut['rest']} min", put_in]
+    headline = f"{minutes // 60}h {minutes % 60:02d}m" if minutes >= 60 \
+        else f"{minutes} min"
+    return headline, "in the oven", rows, \
+        "Standard roasting-chart times — ovens and joint shapes vary, so confirm with a probe thermometer"
+
+
+KITCHEN_CALCULATORS["Roast Timer"] = {
+    "fields": [choice("Cut", list(ROASTS), "Whole chicken"),
+               num("Weight (kg)"),
+               choice("Doneness", ["Rare", "Medium-rare", "Medium",
+                                   "Well-done"], "Medium"),
+               text("Serve at (HH:MM)", optional=True)],
+    "rows": ["Oven temp", "Core temp", "Rest", "Put in oven at"],
+    "compute": _roast_time,
+    "about": "Roasting time, temperature and resting time by cut and "
+             "weight from the standard charts. Give a serving time "
+             "and it works backwards to when the joint goes in. "
+             "Doneness only applies to beef and lamb — poultry is "
+             "always cooked through.",
+}
+
+
+# --- scratchpad (platform) --------------------------------------------------
+# A line-by-line evaluator for the GUI's scratchpad window: each line is
+# an arithmetic expression, a unit conversion ("12 mm in m") or an
+# assignment ("d = 12 mm in m"). Variables persist line to line, and
+# `ans` is the previous line's value.
+
+def _scratch_eval_arith(text):
+    """Bounded arithmetic over + - * / % ** with numbers only."""
+    import ast as _ast
+
+    def walk(node):
+        if isinstance(node, _ast.Expression):
+            return walk(node.body)
+        if isinstance(node, _ast.Constant) and \
+                isinstance(node.value, (int, float)):
+            return node.value
+        if isinstance(node, _ast.UnaryOp) and \
+                isinstance(node.op, (_ast.USub, _ast.UAdd)):
+            value = walk(node.operand)
+            return -value if isinstance(node.op, _ast.USub) else value
+        if isinstance(node, _ast.BinOp):
+            left, right = walk(node.left), walk(node.right)
+            if isinstance(node.op, _ast.Add):
+                return left + right
+            if isinstance(node.op, _ast.Sub):
+                return left - right
+            if isinstance(node.op, _ast.Mult):
+                return left * right
+            if isinstance(node.op, _ast.Div):
+                return left / right
+            if isinstance(node.op, _ast.Mod):
+                return left % right
+            if isinstance(node.op, _ast.Pow):
+                if abs(right) > 64 or abs(left) > 1e6:
+                    raise ValueError("power too large")
+                return left ** right
+        raise ValueError("unsupported expression")
+
+    return walk(_ast.parse(text, mode="eval"))
+
+
+def scratchpad_results(text):
+    """Evaluate scratchpad text; returns one result string per line
+    ('' for blank/comment lines, '⚠ …' for lines that don't parse)."""
+    import math as _math
+    import re as _re
+    from conversion_functions import convert, convert_temperature, \
+        unit_aliases
+    aliases = unit_aliases()
+    env = {"pi": _math.pi, "e": _math.e}
+    results = []
+    conv_re = _re.compile(
+        r"^(-?[\d.]+)\s*([a-zA-Z°µ/ ]+?)\s+(?:in|to|->)\s+([a-zA-Z°µ/ ]+)$")
+
+    def evaluate(expr):
+        # substitute variables, longest names first so "d2" beats "d"
+        def substituted(source):
+            out = source
+            for name in sorted(env, key=len, reverse=True):
+                out = _re.sub(rf"\b{_re.escape(name)}\b",
+                              f"({env[name]!r})", out)
+            return out
+
+        expr = expr.strip()
+        match = conv_re.match(expr)
+        if match:
+            value = float(match.group(1))
+            source = aliases.get(match.group(2).strip().lower())
+            target = aliases.get(match.group(3).strip().lower())
+            if source and target and source[0] == target[0]:
+                if source[0] == "Temperature":
+                    result = convert_temperature(value, source[1],
+                                                 target[1])
+                else:
+                    result = convert(value, source[0], source[1],
+                                     target[1])
+                return result, f"{result:,.6g} {target[1]}"
+            raise ValueError("units don't match")
+        subbed = substituted(expr).replace("^", "**")
+        if not _re.fullmatch(r"[\d\s.+\-*/%()eE]+", subbed):
+            raise ValueError("can't parse")
+        value = _scratch_eval_arith(subbed)
+        return value, f"{value:,.6g}"
+
+    for raw_line in (text or "").splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#"):
+            results.append("")
+            continue
+        try:
+            assign = _re.fullmatch(r"([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.+)",
+                                   line)
+            if assign:
+                name, expr = assign.group(1), assign.group(2)
+                value, display = evaluate(expr)
+                env[name] = value
+                env["ans"] = value
+                results.append(display)
+            else:
+                value, display = evaluate(line)
+                env["ans"] = value
+                results.append(display)
+        except Exception:
+            results.append("⚠ can't evaluate")
+    return results
+
+
+# --- custom user tools (platform) -------------------------------------------
+# custom_tools.json, kept next to converter_state.json, defines extra
+# calculators without touching Python:
+#   {"tools": [{"title": "Pipe Flow", "mode": "Workshop",
+#               "fields": [{"label": "Diameter (mm)"}],
+#               "headline": "d * 2", "unit": "mm",
+#               "rows": [{"name": "Double", "formula": "d * 2"}],
+#               "about": "…"}]}
+# Field variables are the labels lowercased with non-alphanumerics
+# turned into "_" ("Diameter (mm)" -> diameter_mm). Formulas are
+# evaluated with the same bounded AST walker as the scratchpad, plus
+# the common math functions. A malformed file or tool is skipped,
+# never fatal.
+
+def _formula_eval(expression, variables):
+    import ast as _ast
+    import math as _math
+    functions = {"sqrt": _math.sqrt, "log": _math.log,
+                 "log10": _math.log10, "exp": _math.exp,
+                 "sin": _math.sin, "cos": _math.cos, "tan": _math.tan,
+                 "asin": _math.asin, "acos": _math.acos,
+                 "atan": _math.atan, "abs": abs, "min": min, "max": max,
+                 "pi": _math.pi, "e": _math.e}
+
+    def walk(node):
+        if isinstance(node, _ast.Expression):
+            return walk(node.body)
+        if isinstance(node, _ast.Constant) and \
+                isinstance(node.value, (int, float)):
+            return node.value
+        if isinstance(node, _ast.Name):
+            if node.id in variables:
+                return variables[node.id]
+            if node.id in functions:
+                return functions[node.id]
+            raise ValueError(f"unknown name {node.id}")
+        if isinstance(node, _ast.Call):
+            func = walk(node.func)
+            if not callable(func):
+                raise ValueError("not callable")
+            return func(*[walk(arg) for arg in node.args])
+        if isinstance(node, _ast.UnaryOp) and \
+                isinstance(node.op, (_ast.USub, _ast.UAdd)):
+            value = walk(node.operand)
+            return -value if isinstance(node.op, _ast.USub) else value
+        if isinstance(node, _ast.BinOp):
+            left, right = walk(node.left), walk(node.right)
+            if isinstance(node.op, _ast.Add):
+                return left + right
+            if isinstance(node.op, _ast.Sub):
+                return left - right
+            if isinstance(node.op, _ast.Mult):
+                return left * right
+            if isinstance(node.op, _ast.Div):
+                return left / right
+            if isinstance(node.op, _ast.Mod):
+                return left % right
+            if isinstance(node.op, _ast.Pow):
+                if abs(right) > 64 or abs(left) > 1e6:
+                    raise ValueError("power too large")
+                return left ** right
+        raise ValueError("unsupported expression")
+
+    return walk(_ast.parse(expression, mode="eval"))
+
+
+def _field_variable(label):
+    import re as _re
+    return _re.sub(r"[^a-z0-9]+", "_", label.lower()).strip("_")
+
+
+def load_custom_tools(path):
+    """Read custom_tools.json at `path`; returns {mode: {title: spec}}.
+    Anything malformed is skipped silently — a broken user file must
+    never stop the app opening."""
+    import json as _json
+    try:
+        data = _json.loads(path.read_text(encoding="utf-8"))
+        entries = data["tools"]
+    except Exception:
+        return {}
+    books = {}
+    for entry in entries:
+        try:
+            title = str(entry["title"])
+            mode = str(entry["mode"])
+            fields, variables = [], {}
+            for field in entry["fields"]:
+                label = str(field["label"])
+                var = _field_variable(label)
+                if var in variables:
+                    raise ValueError("duplicate variable")
+                variables[var] = label
+                if field.get("type") == "choice":
+                    fields.append(choice(label, [str(o) for o in
+                                                 field["options"]],
+                                         str(field.get("default") or
+                                             field["options"][0])))
+                else:
+                    fields.append(num(label,
+                                      str(field.get("default", "")),
+                                      bool(field.get("optional"))))
+            headline_formula = str(entry["headline"])
+            unit = str(entry.get("unit", ""))
+            row_defs = [(str(r["name"]), str(r["formula"]))
+                        for r in entry.get("rows", [])]
+
+            def make_compute(headline_formula=headline_formula,
+                             row_defs=row_defs, variables=variables,
+                             unit=unit):
+                def compute(v, fmt):
+                    values = {}
+                    for var, label in variables.items():
+                        raw = v.get(label)
+                        if isinstance(raw, (int, float)):
+                            values[var] = raw
+                        elif raw in (None, ""):
+                            return None
+                        else:
+                            try:
+                                values[var] = float(raw)
+                            except (TypeError, ValueError):
+                                return None
+                    try:
+                        headline = _formula_eval(headline_formula, values)
+                        rows = [fmt(_formula_eval(formula, values))
+                                for _name, formula in row_defs]
+                    except Exception:
+                        return None
+                    return fmt(headline), unit, rows, \
+                        "Custom tool from custom_tools.json"
+                return compute
+
+            spec = {"fields": fields,
+                    "rows": [name for name, _f in row_defs],
+                    "compute": make_compute(),
+                    "about": str(entry.get(
+                        "about",
+                        "A custom tool defined in custom_tools.json."))}
+            books.setdefault(mode, {})[title] = spec
+        except Exception:
+            continue
+    return books

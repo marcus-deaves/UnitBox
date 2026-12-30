@@ -339,3 +339,211 @@ def test_zero_division_guards():
     assert C.SPORT_CALCULATORS["Pace"]["compute"](
         {"Distance (km)": 5.0, "Time (minutes)": 5.0,
          "Time (seconds)": -300.0}, FMT) is None
+
+
+# ------------------------------------------------- 2027 feature build
+
+def test_new_units_mpa_um_thou():
+    from conversion_functions import convert as _conv
+    assert _conv(1, "Pressure", "megapascals", "pascals") == 1e6
+    assert _conv(250, "Pressure", "megapascals", "bar") == 2500
+    assert _conv(1, "Length", "thou", "inches") == 0.001
+    assert _conv(1000, "Length", "micrometres", "millimetres") == 1
+
+
+def test_thread_tap_drill_m6():
+    out = C.WORKSHOP_CALCULATORS["Thread & Tap Drill"]["compute"](
+        {"Size": "M6", "Pitch": "Coarse", "Fit": "Medium"}, FMT)
+    assert out[0] == "5"                    # tap drill d - P
+    assert out[2][0] == "1 mm"              # coarse pitch
+    assert out[2][1] == "4.92 mm"           # nut minor D1 = 6 - 1.0825
+    assert out[2][2] == "6.6 mm"            # ISO 273 medium clearance
+
+
+def test_bolt_torque_m8_88():
+    # the textbook case: M8 class 8.8, dry, 75% of proof -> ~25 N·m
+    out = C.WORKSHOP_CALCULATORS["Bolt Torque & Preload"]["compute"](
+        {"Nominal diameter": "M8", "Property class": "8.8",
+         "Condition": "Dry steel (K = 0.20)", "Custom K": None,
+         "Target proof load (%)": 75.0}, FMT)
+    assert abs(float(out[0]) - 25.5) < 0.6
+    assert abs(float(out[2][3]) - 36.6) < 0.1   # stress area As
+
+
+def test_beam_simply_supported_point_load():
+    # F=1000 N, L=2 m, E=200 GPa, I=1e6 mm^4: FL^3/48EI = 0.8333 mm
+    out = C.WORKSHOP_CALCULATORS["Beam Bending"]["compute"](
+        {"Support": "Simply supported", "Load type": "Point load",
+         "Load (N or N/m)": 1000.0, "Span L (m)": 2.0,
+         "Young's modulus E (GPa)": 200.0,
+         "Second moment I (mm⁴)": 1000000.0}, FMT)
+    assert abs(float(out[0]) - 0.8333) < 0.001
+    assert out[2][0] == "500 N·m"           # FL/4
+    assert out[2][3] == "L/2400"
+
+
+def test_section_properties_rectangle():
+    # 50 x 100 mm: Ix = b h^3 / 12 = 4.1667e6 mm^4, Zx = 83333 mm^3
+    out = C.MATHS_CALCULATORS["Section Properties"]["compute"](
+        {"Shape": "Rectangle", "Width b (mm)": 50.0,
+         "Height h (mm)": 100.0, "Thickness t (mm)": None}, FMT)
+    assert abs(float(out[0]) - 4166667) < 1000   # 4 sig figs shown
+    assert abs(float(out[2][2]) - 83333) < 10
+    assert abs(float(out[2][3]) - 28.87) < 0.01
+
+
+def test_linear_regression_known_line():
+    out = C.MATHS_CALCULATORS["Linear Regression"]["compute"](
+        {"Data pairs (x, y)": "1, 2\n2, 4\n3, 5\n4, 8",
+         "Predict at x": 5.0}, FMT)
+    assert out[2][0] == "1.9"               # slope
+    assert out[2][1] == "0"                 # intercept
+    assert out[2][5] == "9.5"               # prediction at x = 5
+
+
+def test_student_loan_plan5_written_off():
+    # no growth, no interest: (30000-25000) x 9% = £450/yr x 40 years
+    out = C.MONEY_CALCULATORS["Student Loan Projector"]["compute"](
+        {"Balance (£)": 40000.0, "Starting salary (£)": 30000.0,
+         "Salary growth (%/yr)": 0.0, "Plan": "Plan 5",
+         "Interest rate (%)": 0.0}, FMT)
+    assert money_of(out[0]) == 18000
+    assert out[2][0] == "Written off"
+    assert out[2][1] == "40"
+    assert money_of(out[2][2]) == 22000
+    assert money_of(out[2][3]) == 37.50
+
+
+def test_take_home_plan5_and_scotland_and_bonus():
+    plan5 = C.MONEY_CALCULATORS["UK Take-Home Pay"]["compute"](
+        {"Gross salary (£)": 30000.0, "Pension (%)": None,
+         "Student loan": "Plan 5"}, FMT)
+    assert money_of(plan5[2][4]) == (30000 - 25000) * 0.09
+    # Scotland at £30k: taxable 17430 -> 2827x19% + 12094x20% +
+    # 2509x21% = 537.13 + 2418.80 + 526.89 = £3,482.82
+    scot = C.MONEY_CALCULATORS["UK Take-Home Pay"]["compute"](
+        {"Gross salary (£)": 30000.0, "Pension (%)": None,
+         "Student loan": "None", "Region": "Scotland"}, FMT)
+    assert abs(money_of(scot[2][2]) - 3482.82) < 0.02
+    # a £5k bonus on £30k is all in the 20% band + 8% NI: keeps 72%
+    bonus = C.MONEY_CALCULATORS["UK Take-Home Pay"]["compute"](
+        {"Gross salary (£)": 30000.0, "Pension (%)": None,
+         "Student loan": "None", "Bonus / extra pay (£)": 5000.0}, FMT)
+    assert money_of(bonus[2][8]) == 3600
+    assert bonus[2][9] == "28.0%"
+
+
+def test_compound_inflation_real_balance():
+    out = C.MONEY_CALCULATORS["Compound Interest"]["compute"](
+        {"Starting amount (£)": 10000.0, "Monthly contribution (£)": 0.0,
+         "Annual return (%)": 10.0, "Years": 10.0,
+         "Inflation (%)": 10.0}, FMT)
+    nominal = money_of(out[2][0])
+    # monthly compounding beats 10% inflation slightly (10.47%
+    # effective), so the real balance is nominal / 1.1^10
+    assert abs(money_of(out[2][4]) - nominal / 1.1 ** 10) < 1
+    assert money_of(out[2][4]) > 10000
+    assert nominal > 25000
+
+
+def test_statistics_sem_ci_outliers():
+    out = C.MATHS_CALCULATORS["Statistics"]["compute"](
+        {"Numbers": "10, 11, 12, 13, 14, 15, 100"}, FMT)
+    rows = out[2]
+    assert rows[15] == "100"                # the 1.5xIQR outlier
+    assert rows[13] != "—"                  # SEM present
+    assert "to" in rows[14]                 # CI present
+
+
+def test_recipe_scaler_pan_mode():
+    out = C.KITCHEN_CALCULATORS["Recipe Scaler"]["compute"](
+        {"Ingredients": "200 g flour", "Scale by": "Round pan (cm)",
+         "Multiply by": None, "From pan size": "20",
+         "To pan size": "25"}, FMT)
+    # area ratio (25/20)^2 = 1.5625 -> 312.5 g, kept as a fraction
+    assert out[2] == ["312 1/2 g"]
+
+
+def test_roast_timer_chicken():
+    out = C.KITCHEN_CALCULATORS["Roast Timer"]["compute"](
+        {"Cut": "Whole chicken", "Weight (kg)": 1.5,
+         "Doneness": "Medium", "Serve at (HH:MM)": "19:00"}, FMT)
+    assert out[0] == "1h 28m"               # 45 x 1.5 + 20 = 87.5 -> 88
+    assert out[2][3] == "17:17"             # 19:00 - 88 min - 15 rest
+
+
+def test_volumetric_flow():
+    out = C.WORKSHOP_CALCULATORS["Volumetric Flow"]["compute"](
+        {"Nozzle (mm)": 0.4, "Layer height (mm)": 0.2,
+         "Line width (mm)": None, "Print speed (mm/s)": 50.0,
+         "Hotend max flow (mm³/s)": None}, FMT)
+    assert out[0] == "4.4"                  # 50 x 0.2 x 0.44
+
+
+def test_stress_safety_factor():
+    out = C.WORKSHOP_CALCULATORS["Stress & Safety Factor"]["compute"](
+        {"Load F (N)": 1000.0, "Area A (mm²)": 10.0,
+         "Length L₀ (mm)": 100.0, "Material": "Mild steel (S275)",
+         "Custom yield (MPa)": None, "Custom E (GPa)": None}, FMT)
+    assert out[0] == "100"                  # 100 MPa
+    assert out[2][0] == "2.75"              # 275 / 100
+    assert out[2][2] == "0.05 mm"           # strain 0.0005 x 100 mm
+
+
+def test_gear_ratio():
+    out = C.WORKSHOP_CALCULATORS["Gear Ratio"]["compute"](
+        {"Driver teeth (Z1)": 20.0, "Driven teeth (Z2)": 60.0,
+         "Module (mm)": 2.0, "Input speed (rpm)": 1000.0,
+         "Input torque (N·m)": 5.0, "Efficiency (%)": 95.0}, FMT)
+    assert out[0] == "3"
+    assert out[2][5] == "80 mm"             # centre distance
+
+
+def test_print_job_cost_failure_rate():
+    assert "TPU" in C.FILAMENTS and "CF-PETG" in C.FILAMENTS
+    base = {"Filament used (g)": 100.0, "Spool price (£)": 20.0,
+            "Spool weight (g)": 1000.0, "Print time (hours)": 5.0,
+            "Printer power (W)": None, "Electricity (p/kWh)": None}
+    plain = C.WORKSHOP_CALCULATORS["Print Job Cost"]["compute"](
+        dict(base), FMT)
+    assert money_of(plain[0]) == 2.00       # 100 g of a £20 spool
+    failing = C.WORKSHOP_CALCULATORS["Print Job Cost"]["compute"](
+        dict(base, **{"Failure rate (%)": 50.0,
+                      "Printer depreciation (£/hr)": None}), FMT)
+    assert money_of(failing[0]) == 4.00     # half the prints fail
+
+
+def test_scratchpad():
+    lines = C.scratchpad_results(
+        "d = 12 mm in m\narea = pi * (d/2)^2\nans * 2\n# note\nnope +")
+    assert lines[0] == "0.012 metres"
+    assert lines[1].startswith("0.000113")
+    assert lines[3] == ""
+    assert lines[4].startswith("⚠")
+
+
+def test_custom_tools(tmp_path):
+    import json
+    path = tmp_path / "custom_tools.json"
+    path.write_text(json.dumps({"tools": [{
+        "title": "Double It", "mode": "Maths",
+        "fields": [{"label": "Value (mm)"}],
+        "headline": "value_mm * 2", "unit": "mm",
+        "rows": [{"name": "Triple", "formula": "value_mm * 3"}],
+        "about": "A test tool."}]}), encoding="utf-8")
+    books = C.load_custom_tools(path)
+    spec = books["Maths"]["Double It"]
+    out = spec["compute"]({"Value (mm)": 21.0}, FMT)
+    assert out[0] == "42" and out[2] == ["63"]
+    assert C.load_custom_tools(tmp_path / "missing.json") == {}
+
+
+def test_cli_calc(capsys):
+    import converter
+    assert converter.calc_command(["BMI", "85", "175"]) == 0
+    out = capsys.readouterr().out
+    assert "27.8" in out
+    assert converter.calc_command(["--list"]) == 0
+    listing = capsys.readouterr().out
+    assert "Beam Bending" in listing
+    assert "Student Loan Projector" in listing

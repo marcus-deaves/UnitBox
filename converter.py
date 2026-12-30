@@ -189,8 +189,128 @@ def one_shot(argv):
     return 2
 
 
+def _all_calculators():
+    """Every calculator book from calculators.py, as {name: (mode, spec)}."""
+    import calculators
+    books = {}
+    for mode, book in (("Body", calculators.BODY_CALCULATORS),
+                       ("Money", calculators.MONEY_CALCULATORS),
+                       ("Date", calculators.DATE_CALCULATORS),
+                       ("Sport", calculators.SPORT_CALCULATORS),
+                       ("Kitchen", calculators.KITCHEN_CALCULATORS),
+                       ("Maths", calculators.MATHS_CALCULATORS),
+                       ("Workshop", calculators.WORKSHOP_CALCULATORS),
+                       ("Dev", calculators.DEV_CALCULATORS)):
+        for name, spec in book.items():
+            books[name] = (mode, spec)
+    return books
+
+
+def calc_command(argv):
+    """Run a calculator from the terminal:
+        converter.py calc --list
+        converter.py calc "BMI" 85 175
+        converter.py calc "UK Take-Home Pay" "Gross salary (£)=30000"
+    Positional arguments fill fields in order; key=value arguments
+    match field labels (case-insensitively). Shares calculators.py
+    with the GUI, so the answers can never drift apart."""
+    books = _all_calculators()
+    if not argv or argv[0] in ("--list", "-l", "list"):
+        for name in sorted(books):
+            print(f"{name}  ·  {books[name][0]}")
+        return 0
+    name = argv[0]
+    if name not in books:
+        matches = [n for n in books if n.lower().startswith(name.lower())]
+        if len(matches) == 1:
+            name = matches[0]
+        else:
+            print(f"No calculator called '{argv[0]}'. "
+                  "Try: converter.py calc --list")
+            return 2
+    _mode, spec = books[name]
+    fields = spec["fields"]
+    values = {}
+    for field in fields:
+        if field["type"] == "choice":
+            values[field["label"]] = field["default"]
+        elif field["type"] == "date":
+            from datetime import date
+            values[field["label"]] = date.today()
+        elif field["type"] in ("text", "area"):
+            values[field["label"]] = field.get("default", "")
+        else:
+            values[field["label"]] = None
+    positional = []
+    for arg in argv[1:]:
+        if "=" in arg and not arg.split("=", 1)[0].replace(".", "").isdigit():
+            key, raw = arg.split("=", 1)
+            match = next((f for f in fields
+                          if f["label"].lower() == key.strip().lower()),
+                         None)
+            if match is None:
+                print(f"No field called '{key}' on {name}.")
+                return 2
+            positional.append((match, raw))
+        else:
+            positional.append((None, arg))
+    queue = [f for f in fields]
+    for field, raw in positional:
+        if field is None:
+            if not queue:
+                print("Too many arguments.")
+                return 2
+            field = queue.pop(0)
+        elif field in queue:
+            queue.remove(field)
+        if field["type"] == "number":
+            try:
+                values[field["label"]] = float(raw)
+            except ValueError:
+                print(f"'{raw}' is not a number for {field['label']}.")
+                return 2
+        elif field["type"] == "choice":
+            options = field["options"]
+            hit = next((o for o in options
+                        if o.lower() == raw.lower()), None) or \
+                next((o for o in options
+                      if o.lower().startswith(raw.lower())), None)
+            if hit is None:
+                print(f"'{raw}' is not one of: {', '.join(options)}")
+                return 2
+            values[field["label"]] = hit
+        elif field["type"] == "date":
+            from datetime import date
+            try:
+                values[field["label"]] = date.fromisoformat(raw)
+            except ValueError:
+                print(f"'{raw}' is not a YYYY-MM-DD date.")
+                return 2
+        else:
+            values[field["label"]] = raw
+    try:
+        out = spec["compute"](values, lambda x: f"{x:g}")
+    except Exception as exc:  # noqa: BLE001
+        print(f"{name} failed on those inputs: {exc}")
+        return 2
+    if out is None:
+        print(f"{name}: no result for those inputs "
+              "(check for blanks or impossible combinations).")
+        return 2
+    headline, unit, rows = out[0], out[1], out[2]
+    names = out[4] if len(out) == 5 else spec["rows"]
+    print(f"{headline} {unit}".strip())
+    for row_name, row_value in zip(names, rows):
+        print(f"  {row_name}: {row_value}")
+    if len(out) >= 4 and out[3]:
+        print(f"  ({out[3]})")
+    return 0
+
+
 if __name__ == "__main__":
     import sys
+    if len(sys.argv) > 1 and sys.argv[1] == "calc":
+        raise SystemExit(calc_command(sys.argv[2:]))
     if len(sys.argv) > 1:
         raise SystemExit(one_shot(sys.argv[1:]))
     main()

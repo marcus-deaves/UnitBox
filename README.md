@@ -2,13 +2,15 @@
 
 A converter and calculator app that started life in 2022 as metres/feet and
 kilograms/stone. A sidebar of colour-coded mode pills switches between
-nine books:
+nine books — 124 tools in all:
 
 **Engineering** — the unit converter:
 
-- **Length** — mm, cm, m, km, inches, feet, yards, miles
+- **Length** — mm, cm, m, km, micrometres, inches, feet, yards, miles,
+  thou (mil); the all-units table adds a workshop row giving the length
+  as fractional inches (nearest 1/16" and 1/32")
 - **Mass** — g, kg, tonnes, ounces, pounds, stone
-- **Pressure** — Pa, kPa, bar, psi, atmospheres
+- **Pressure** — Pa, kPa, MPa, GPa, bar, psi, atmospheres
 - **Power** — W, kW, horsepower (hp), metric horsepower (PS)
 - **Torque** — Nm, pound-feet, pound-inches
 - **Speed** — m/s, km/h, mph, knots
@@ -31,11 +33,15 @@ macros, protein, water intake, one-rep max, weight change, sleep cycles.
 
 **Money** — live currency converter (rates from open.er-api.com, cached
 for offline use, optional custom rate, major-currency table), compound
-interest, savings goal, salary converter, percentage, tip & split,
+interest (with an optional inflation rate and a real-terms balance),
+savings goal, salary converter, percentage, tip & split,
 discount & VAT, loan payment, mortgage, VAT add/remove, unit price (with
 two-pack comparison), ROI, pay rise, CAGR, rule of 72, inflation, UK
-take-home pay (2025/26 tax, NI, pension, student loan — with a
-where-it-goes chart), stamp duty, break-even, credit card payoff (with
+take-home pay (2025/26 tax — England/Wales/NI or Scottish bands — NI,
+pension, student loan including Plan 5, and an optional bonus with its
+marginal rate; with a where-it-goes chart), student loan projector
+(year-by-year balance, total repaid and write-off for every plan),
+stamp duty, break-even, credit card payoff (with
 balance curve), mortgage overpayment, emergency fund, net worth.
 Mortgage, loan and compound interest have a year-by-year Schedule
 viewer, and any result can be snapshotted to compare against tweaks.
@@ -49,21 +55,36 @@ zones, calories burned, Elo rating, NFL passer rating, fantasy points,
 steps, pace, barbell plate loader.
 
 **Kitchen** — grams to cups (per-ingredient densities), oven temperatures
-(°C / °F / Gas Mark), recipe scaler (paste the whole ingredient list),
-rice & pasta yields, baker's percentages, air fryer converter.
+(°C / °F / Gas Mark), recipe scaler (paste the whole ingredient list;
+scale by a multiplier or by round/rectangular pan size), roast timer
+(per-cut timings, core temperatures, and the put-it-in time worked back
+from when you want to serve), rice & pasta yields, baker's percentages,
+air fryer converter.
 
 **Maths** — statistics for a list of numbers (mode, quartiles, both
-standard deviations, histogram chart), ratio, fraction, quadratic solver
+standard deviations, standard error, 95% confidence interval, IQR
+outliers, histogram chart), ratio, fraction, quadratic solver
 (with plotted parabola and complex roots), Pythagoras, base converter,
-GCD & LCM, combinations.
+GCD & LCM, combinations, section properties (area, centroid, second
+moment of area, section modulus and radius of gyration for rectangle,
+hollow box, circle, tube and I-beam), linear regression (least-squares
+fit, R², predictions and a scatter chart).
 
 **Workshop** — Ohm's law (any two of V/I/R/P), voltage divider, LED
 resistor, resistors in series/parallel, electricity cost, filament cost
 and filament length/spool for 3D prints, resistor colour codes (reader
 and finder, with a drawn resistor), square footage, paint calculator,
 concrete calculator, battery runtime, wire gauge (AWG), 3D print job
-cost, fuel economy, E-steps calibration, RC filter cutoff, capacitor
-code reader, 555 timer, tile & flooring estimator, board feet.
+cost (now with failure-rate and printer depreciation costs, and seven
+filament materials), fuel economy, E-steps calibration, RC filter cutoff, capacitor
+code reader, 555 timer, tile & flooring estimator, board feet, ISO
+metric thread & tap drill (tap drill, minor/pitch diameters, tensile
+stress area, ISO 273 clearance holes, heat-set insert and self-tap
+pilot holes), bolt torque & preload (proof loads for classes 4.6–12.9
+and A2-70), gear ratio, volumetric flow (extrusion rate and the speed a
+hotend can feed), stress & safety factor (against yield, for common
+materials) and beam bending & deflection (simply supported and
+cantilever beams, point or uniform loads, with a deflection curve).
 
 **Dev** — colour converter (hex / RGB / HSL, with live swatch and WCAG
 contrast ratios), Unix timestamp converter, bitwise operations,
@@ -90,7 +111,27 @@ the Details setting (Ctrl+D) can force them on or off at any size.
 and modes), or answers directly: type "75 kg in lb", "-10 c in f",
 "1200 gbp to usd", "20% of 85" or "2^10" and the answer appears at the
 top; Enter jumps to the full calculator with the values filled in, or
-copies a plain answer. Arrow keys move through the results.
+copies a plain answer. It also takes a tool name plus positional
+numbers — "bmi 85 175", "ohm 12 0.5", "esteps 93 100 97.5" — and
+answers inline; Enter opens the tool with those values filled in.
+Arrow keys move through the results.
+
+**Batch mode** — the Batch… button on any calculator (or an Engineering
+category) runs it over a pasted list of values for one field, with the
+other inputs as they stand, and shows a results table you can copy or
+export as CSV.
+
+**Scratchpad** — Ctrl+W opens a multi-line scratchpad: one calculation
+per line, variables (`d = 12 mm`), `ans` for the last answer, and unit
+conversions ("12 mm in m") alongside plain arithmetic. The text is kept
+in the state file.
+
+**Notes & custom tools** — every calculator has a "My note" field under
+its form (your E-steps value, a project's numbers), saved per tool in
+the state file. You can also define your own calculators in
+`custom_tools.json` next to the state file — title, mode, fields and
+formulas — and they load at startup with pins, history and presets like
+any built-in tool.
 
 **History** — Ctrl+H or the History button. Every result is logged with
 its inputs; clicking an entry restores it. The app also reopens in the
@@ -135,7 +176,10 @@ All unit factors use the exact international definitions (1 inch = 0.0254 m,
 - `calculators.py` — the calculators for Body, Money, Date & Time, Sport,
   Kitchen, Maths, Workshop and Dev, and their formulas
 - `converter.py` — console version of the unit converter; also one-shot:
-  `python converter.py 75 kilograms pounds`
+  `python converter.py 75 kilograms pounds`, and every calculator from
+  the terminal: `python converter.py calc --list`,
+  `python converter.py calc "BMI" 85 175` or with named fields,
+  `python converter.py calc "UK Take-Home Pay" "Gross salary (£)=30000"`
 - `converter_gui.pyw` — GUI version: Apple-style interface (dark or
   light), sidebar mode pills (Engineering / Body / Money / Date / Sport /
   Kitchen / Maths / Workshop / Dev), grouped panels, instant live results,
