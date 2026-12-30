@@ -1,13 +1,9 @@
 """Unit Converter - GUI version (engineering edition).
 
 An Apple-style dark interface over conversion_functions.py: a sidebar of
-categories, grouped inset panels, a spring-animated readout that moves
-from its current value whenever the result changes (and can be grabbed
-mid-flight by new input), and instant press feedback on every control.
-
-Motion follows spring physics - damping ratio 1.0 for moves, a touch of
-bounce (0.85) on the readout, which carries momentum. Plain tk widgets
-only, so the theme renders identically on Windows.
+categories, grouped inset panels, and a readout that updates live the
+instant a digit is typed or a unit changes. Plain tk widgets only, so
+the theme renders identically on Windows.
 """
 
 import tkinter as tk
@@ -56,35 +52,6 @@ PAIRS = {
 CATEGORIES = list(UNITS) + ["Temperature", PAIR_CATEGORY]
 
 
-class Spring:
-    """A value animated by spring physics (damping ratio + response time).
-
-    Retargeting keeps the current value and velocity, so an animation can
-    be interrupted and reversed without a jump - the core fluid-interface
-    rule. Response is in seconds; damping 1.0 never overshoots.
-    """
-
-    def __init__(self, value=0.0, damping=0.85, response=0.35):
-        self.value = value
-        self.velocity = 0.0
-        self.target = value
-        self.damping = damping
-        self.response = response
-
-    def snap(self, value):
-        self.value = self.target = value
-        self.velocity = 0.0
-
-    def step(self, dt):
-        omega = 2.0 * 3.141592653589793 / self.response
-        stiffness = omega * omega
-        damping_coeff = 2.0 * self.damping * omega
-        accel = -stiffness * (self.value - self.target) - damping_coeff * self.velocity
-        self.velocity += accel * dt
-        self.value += self.velocity * dt
-        return abs(self.value - self.target) > 0.0001 or abs(self.velocity) > 0.001
-
-
 def pill_menu(parent, variable, options, width=22):
     """A flat dropdown styled as a filled pill."""
     button = tk.OptionMenu(parent, variable, *options)
@@ -107,9 +74,6 @@ class ConverterApp(tk.Tk):
         self.resizable(False, False)
 
         self.category = "Pressure"
-        self.spring = Spring()
-        self.displayed = None        # (category, to_unit) the readout shows
-        self.animating = False
         self.entries = []
         self.from_var = None
         self.to_var = None
@@ -265,7 +229,6 @@ class ConverterApp(tk.Tk):
                                            default_index=1 if len(units) > 1 else 0)
         if self.entries:
             self.entries[0].focus_set()
-        self.displayed = None
         self.update_result()
 
     def swap_units(self):
@@ -274,7 +237,7 @@ class ConverterApp(tk.Tk):
         self.to_var.set(from_value)
         self.update_result()
 
-    # --- results and motion ---------------------------------------------------
+    # --- results --------------------------------------------------------------
 
     def change_places(self, delta):
         self.places = max(0, min(8, self.places + delta))
@@ -290,20 +253,16 @@ class ConverterApp(tk.Tk):
         try:
             values = [float(entry.get()) for entry in self.entries]
         except (ValueError, tk.TclError):
-            self.spring.snap(0.0)
-            self.displayed = None
             self._set_readout("—")
             self.factor.config(text="Enter a number to convert.")
             return
         if any(v < 0 for v in values) and category != "Temperature":
-            self.displayed = None
             self._set_readout("—")
             self.factor.config(text="Values must be zero or more.")
             return
 
         if category == PAIR_CATEGORY:
             text, note = self._pair_result(values)
-            self.displayed = None
             self._set_readout(text)
             self.factor.config(text=note)
             return
@@ -317,29 +276,7 @@ class ConverterApp(tk.Tk):
             note = f"1 {self.from_var.get()} = {factor:.6g} {self.to_var.get()}"
         self.factor.config(text=note)
         self.result_unit = self.to_var.get()
-
-        key = (category, self.to_var.get())
-        if self.displayed != key:
-            self.spring.snap(result)  # new context: no spring across meanings
-            self.displayed = key
-            self._set_readout(f"{result:.{self.places}f}", self.result_unit)
-        else:
-            self.spring.target = result
-            if not self.animating:
-                self.animating = True
-                self.after(16, self._tick)
-
-    def _tick(self):
-        self.spring.step(0.016)
-        shown = f"{self.spring.value:.{self.places}f}"
-        self._set_readout(shown, self.result_unit)
-        # Stop when the digits on screen match the target exactly - the
-        # spring's invisible tail is not worth animating.
-        if shown == f"{self.spring.target:.{self.places}f}":
-            self.spring.snap(self.spring.target)
-            self.animating = False
-        else:
-            self.after(16, self._tick)
+        self._set_readout(f"{result:.{self.places}f}", self.result_unit)
 
     def _pair_result(self, values):
         kind = PAIRS[self.pair_var.get()][1]
