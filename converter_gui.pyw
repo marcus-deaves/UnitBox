@@ -369,8 +369,13 @@ class ConverterApp(ctk.CTk):
                                        font=self.font_section,
                                        text_color=FAINT, anchor="w")
         self.side_title.pack(fill="x", padx=16, pady=(18, 6))
-        self.rows_frame = ctk.CTkFrame(bar, fg_color="transparent")
-        self.rows_frame.pack(fill="x", padx=8)
+        # scrollable: with 16 items in a mode, a plain frame gets squeezed
+        # and its last rows collapse on shorter windows
+        self.rows_frame = ctk.CTkScrollableFrame(
+            bar, fg_color="transparent", width=232,
+            scrollbar_button_color=CONTROL,
+            scrollbar_button_hover_color="#48484a")
+        self.rows_frame.pack(fill="both", expand=True, padx=8)
         self.rows = []
         self.build_rows()
 
@@ -572,12 +577,10 @@ class ConverterApp(ctk.CTk):
             text_color=TEXT, font=self.font_label,
             command=self._open_history).pack(side="right", padx=(0, 8))
 
-        # re-pack the bottom bar FIRST in the packing order (before the
-        # input panel) so it is always allocated its space at the bottom
-        # and can never be pushed off-screen by tall content above it
-        self.controls.pack_forget()
-        self.controls.pack(side="bottom", fill="x", pady=(12, 0),
-                           before=self.panel)
+        # NOTE: the bottom bar stays packed LAST with side="bottom". The
+        # breakdown/chart sections pack with before=self.controls, which
+        # only lands them above the bar if the bar is the last slave —
+        # never re-pack the controls ahead of anything.
 
     # --- shared panel widgets ---------------------------------------------------
 
@@ -968,11 +971,13 @@ class ConverterApp(ctk.CTk):
                 ax.text((start + to) / 2, -0.85, label, ha="center", va="top",
                         color=SECONDARY, fontsize=9)
             start = to
-        value = min(max(chart["value"], lo), hi)
-        ax.plot([value], [0], marker="x", color="white", markersize=15,
+        # the marker clamps to the scale, but the label always shows the
+        # real value (a BMI of 10 on a 13-42 scale must not read "13.0")
+        clamped = min(max(chart["value"], lo), hi)
+        ax.plot([clamped], [0], marker="x", color="white", markersize=15,
                 markeredgewidth=3, clip_on=False, zorder=5)
-        ax.annotate(f"{value:.1f}", (value, 0.30), ha="center", va="bottom",
-                    color=TEXT, fontsize=13, fontweight="bold")
+        ax.annotate(f"{chart['value']:.1f}", (clamped, 0.30), ha="center",
+                    va="bottom", color=TEXT, fontsize=13, fontweight="bold")
         ax.text(lo, -1.25, "✕ = your result", color=FAINT, fontsize=8.5)
         ax.set_xlim(lo, hi)
         ax.set_ylim(-1.45, 0.85)

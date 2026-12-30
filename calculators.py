@@ -230,7 +230,7 @@ def _weight_change(v, fmt):
 BODY_CALCULATORS = {
     "BMI": {
         "fields": [num("Weight (kg)"), num("Height (cm)")],
-        "rows": ["Category", "Healthy minimum", "Healthy maximum", "To healthy max"],
+        "rows": ["Category", "Healthy minimum", "Healthy maximum", "Over healthy max"],
         "compute": _bmi,
     },
     "BMR": {
@@ -337,18 +337,18 @@ def _savings_goal(v, fmt):
 
 def _salary(v, fmt):
     hours = v["Hours per week"]
-    if hours <= 0:
+    if not hours or hours <= 0:
         return None
     if v["Convert"] == "Annual salary → hourly":
         amount = v["Annual salary (£)"]
-        if amount <= 0:
+        if not amount or amount <= 0:
             return None
         hourly = amount / (hours * 52)
         rows = [money(amount / 12), money(amount / 52), money(hourly),
                 money(amount)]
         return money(hourly), "per hour", rows, "52 weeks a year"
     amount = v["Hourly rate (£)"]
-    if amount <= 0:
+    if not amount or amount <= 0:
         return None
     annual = amount * hours * 52
     rows = [money(annual / 12), money(annual / 52), money(amount), money(annual)]
