@@ -196,19 +196,18 @@ MODE_GROUPS = {
                            "Weight-Loss Trajectory"]),
         ("Calories & Nutrition", ["BMR & TDEE", "Macros", "Protein",
                                   "Water Intake"]),
-        ("Training & Sleep", ["One-Rep Max", "Sleep Cycles"]),
+        ("Training & Sleep", ["Sleep Cycles"]),
     ],
     "Money": [
         ("Pay, Tax & Offers", ["UK Take-Home Pay", "Salary Converter",
                                "Pay Rise", "Graduate Offer Comparator"]),
         ("Saving & Investing", ["Compound Interest", "Savings Goal",
                                 "ROI & CAGR", "Rule of 72", "Inflation",
-                                "Emergency Fund", "Net Worth",
-                                "Student Loan Projector"]),
+                                "Emergency Fund", "Net Worth"]),
         ("Borrowing & Property", ["Mortgage", "Loan Payment",
-                                  "Mortgage Overpayment",
-                                  "Credit Card Payoff", "Stamp Duty"]),
-        ("Everyday & Splitting", [CURRENCY_ITEM, "Percentage",
+                                  "Credit Card Payoff", "Stamp Duty",
+                                  "Student Loan Projector"]),
+        ("Everyday & Splitting", [CURRENCY_ITEM,
                                   "Discount & VAT", "Unit Price",
                                   "Tip & Split", "Break-Even",
                                   "Club Treasurer Splitter",
@@ -220,7 +219,8 @@ MODE_GROUPS = {
                                "Calories Burned"]),
         ("Football & Fantasy", ["Passer Rating", "Fantasy Points",
                                 "Kicking & Punting"]),
-        ("Gym & Ratings", ["Plate Loader", "Elo Rating"]),
+        ("Gym & Ratings", ["Plate Loader", "One-Rep Max",
+                           "Elo Rating"]),
     ],
     "Kitchen": [
         ("Conversion & Scaling", ["Grams to Cups", "Oven Temperature",
@@ -230,9 +230,9 @@ MODE_GROUPS = {
                             "Meal-Prep Splitter"]),
     ],
     "Maths": [
-        ("Numbers & Algebra", ["Fraction", "Ratio", "GCD & LCM",
-                               "Combinations", "Quadratic Solver",
-                               "Base Converter"]),
+        ("Numbers & Algebra", ["Fraction", "Ratio", "Percentage",
+                               "GCD & LCM", "Combinations",
+                               "Quadratic Solver"]),
         ("Geometry & Data", ["Pythagoras", "Section Properties",
                              "Statistics", "Linear Regression"]),
     ],
@@ -259,7 +259,8 @@ MODE_GROUPS = {
                              "Character Info", "Hash"]),
         ("Time & Data", ["Unix Timestamp", "Cron Explainer",
                          "Transfer Time"]),
-        ("Numbers & Network", ["Bitwise", "CIDR / Subnet"]),
+        ("Numbers & Network", ["Bitwise", "Base Converter",
+                               "CIDR / Subnet"]),
     ],
 }
 
@@ -366,6 +367,10 @@ class _FormulaDict(dict):
 # Table order matters for saved inputs: when two old tools land on
 # one merged tool, the source listed first wins field collisions
 # (its fields are the superset, or the surviving half of the pair).
+# The audit #5 follow-up folded Mortgage Overpayment into Mortgage
+# and rehoused three tools (Base Converter, One-Rep Max, Percentage)
+# — plain key remaps, no field renames: their labels match the
+# surviving tools' exactly.
 
 STATE_KEY_REMAPS = {
     "Body:TDEE & Calories": "Body:BMR & TDEE",
@@ -377,6 +382,10 @@ STATE_KEY_REMAPS = {
     "Workshop:Filament Cost": "Workshop:Filament & Spool",
     "Workshop:Filament Length & Spool": "Workshop:Filament & Spool",
     "Workshop:Resistor Finder": "Workshop:Resistor Code",
+    "Money:Mortgage Overpayment": "Money:Mortgage",
+    "Maths:Base Converter": "Dev:Base Converter",
+    "Body:One-Rep Max": "Sport:One-Rep Max",
+    "Money:Percentage": "Maths:Percentage",
 }
 
 STATE_KEY_DROPS = {"Sport:Steps", "Workshop:Board Feet",
@@ -3822,6 +3831,9 @@ class ConverterApp(ctk.CTk):
             i = rate / 100 / 12
             payment = balance / months if i == 0 else \
                 balance * i / (1 - (1 + i) ** -months)
+            if item == "Mortgage":
+                # an entered overpayment shortens the schedule too
+                payment += v.get("Overpayment (£/month)") or 0
             rows = []
             month = 0
             while month < months and balance > 0:

@@ -546,12 +546,12 @@ MONEY_CALCULATORS = {
         "compute": _tip,
     },
     "Discount & VAT": {
-        "fields": [num("Price (£)"), num("Discount (%)", optional=True),
-                   num("Second discount (%)", optional=True),
-                   num("Rate (%)", "20"),
-                   choice("Direction", ["Add VAT (net → gross)",
+        "fields": [choice("Direction", ["Add VAT (net → gross)",
                                         "Remove VAT (gross → net)"],
-                          "Add VAT (net → gross)")],
+                          "Add VAT (net → gross)"),
+                   num("Price (£)"), num("Discount (%)", optional=True),
+                   num("Second discount (%)", optional=True),
+                   num("Rate (%)", "20")],
         "rows": ["After 1st discount", "After 2nd discount",
                  "Combined discount", "You save", "Incl. 20% VAT",
                  "Excl. VAT", "VAT amount"],
@@ -1059,6 +1059,9 @@ SPORT_CALCULATORS["Pace"] = BODY_CALCULATORS.pop("Pace")
 SPORT_CALCULATORS["Pace"]["about"] = (
     "Running pace from a distance and time, with the finish times that pace "
     "would give you over the standard race distances.")
+# One-Rep Max is a gym tool, not a body-metrics one — it lives in
+# Sport next to Plate Loader (audit #5 tidy; state keys remap on load)
+SPORT_CALCULATORS["One-Rep Max"] = BODY_CALCULATORS.pop("One-Rep Max")
 
 
 # --- Kitchen ---
@@ -1923,6 +1926,20 @@ DATE_CALCULATORS = {
 # Extra Money calculators
 # ---------------------------------------------------------------------------
 
+def _payoff_simulation(balance, i, payment, extra):
+    """Month-by-month payoff: (months, total interest), or None if
+    the balance is still standing after 100 years of simulation —
+    report no result rather than a silently truncated term (the
+    credit card tool does the same at its cap)."""
+    bal, total_interest, month = balance, 0.0, 0
+    while bal > 0 and month < 1200:
+        interest = bal * i
+        total_interest += interest
+        bal -= payment + extra - interest
+        month += 1
+    return (month, total_interest) if bal <= 0 else None
+
+
 def _mortgage(v, fmt):
     price, deposit = v["Price (£)"], v["Deposit (£)"]
     rate, years = v["Annual rate (%)"], v["Years"]
@@ -1936,10 +1953,32 @@ def _mortgage(v, fmt):
         return None
     monthly = loan / n if i == 0 else loan * i / (1 - (1 + i) ** -n)
     total = monthly * n
-    return (money(monthly), "per month",
-            [money(loan), money(monthly), money(total),
-             money(total - loan), f"{deposit / price * 100:.1f}%"],
-            "Repayment mortgage, fixed rate for the whole term.")
+    rows = [money(loan), money(monthly), money(total),
+            money(total - loan), f"{deposit / price * 100:.1f}%"]
+    note = "Repayment mortgage, fixed rate for the whole term."
+    overpay = v.get("Overpayment (£/month)")
+    if overpay:
+        if overpay < 0:
+            return None
+        # the overpayment rows are the old Mortgage Overpayment
+        # tool's, from the same simulation it ran — the base run
+        # anchors "time saved" exactly as it did there
+        base = _payoff_simulation(loan, i, monthly, 0)
+        new = _payoff_simulation(loan, i, monthly, overpay)
+        if base is None or new is None:
+            return None
+        base_months, base_interest = base
+        new_months, new_interest = new
+        rows += [f"{new_months // 12}y {new_months % 12}m",
+                 f"{base_months - new_months} months",
+                 money(new_interest),
+                 money(base_interest - new_interest),
+                 money(monthly + overpay)]
+        note = f"Overpaying {money(overpay)} a month clears it " \
+            f"{(base_months - new_months) / 12:.1f} years early"
+    else:
+        rows += ["—"] * 5
+    return (money(monthly), "per month", rows, note)
 
 
 def _pack_rates(price, size, unit):
@@ -1979,12 +2018,17 @@ def _unit_price(v, fmt):
 
 MONEY_CALCULATORS["Mortgage"] = {
     "fields": [num("Price (£)"), num("Deposit (£)"), num("Annual rate (%)"),
-               num("Years")],
+               num("Years"), num("Overpayment (£/month)", optional=True)],
     "rows": ["Loan amount", "Monthly payment", "Total repaid",
-             "Total interest", "Deposit %"],
+             "Total interest", "Deposit %",
+             "New term (with overpay)", "Time saved",
+             "Interest with overpay", "Interest saved",
+             "Monthly outlay (with overpay)"],
     "compute": _mortgage,
     "about": "Monthly repayment on a mortgage after the deposit, with the "
-             "total interest over the term.",
+             "total interest over the term. Add a monthly overpayment "
+             "and it also shows what the overpayment does: the term "
+             "cut, and the interest you never pay.",
 }
 MONEY_CALCULATORS["Unit Price"] = {
     "fields": [num("Price (£)"), num("Size"),
@@ -2786,7 +2830,8 @@ def _mortgage_balance_chart(v):
     result = _mortgage(v, None)
     if result is None:
         return None
-    monthly = float(result[0].replace("£", "").replace(",", ""))
+    monthly = float(result[0].replace("£", "").replace(",", "")) \
+        + (v.get("Overpayment (£/month)") or 0)
     return _balance_chart(v["Price (£)"] - v["Deposit (£)"],
                           v["Annual rate (%)"], v["Years"], monthly)
 
@@ -2893,6 +2938,9 @@ BODY_CALCULATORS["Sleep Cycles"] = {
              "sleep cycle, with 15 minutes allowed to fall asleep — waking "
              "mid-cycle is what makes mornings feel rough.",
 }
+# Percentage is arithmetic, not money — rehoused from Money
+# (audit #5 tidy; state keys remap on load)
+MATHS_CALCULATORS["Percentage"] = MONEY_CALCULATORS.pop("Percentage")
 MATHS_CALCULATORS["Base Converter"] = {
     "fields": [text("Value"),
                choice("From base", ["Decimal (10)", "Binary (2)",
@@ -3279,6 +3327,9 @@ def _credit_card_chart(v):
                         "label": "Balance left"}]}
 
 
+# Base Converter is a computing tool — rehoused from Maths
+# (audit #5 tidy; state keys remap on load)
+DEV_CALCULATORS["Base Converter"] = MATHS_CALCULATORS.pop("Base Converter")
 DEV_CALCULATORS["Colour Converter"]["chart"] = _colour_chart
 MONEY_CALCULATORS["UK Take-Home Pay"]["chart"] = _take_home_chart
 MONEY_CALCULATORS["Credit Card Payoff"]["chart"] = _credit_card_chart
@@ -3765,49 +3816,6 @@ KITCHEN_CALCULATORS["Air Fryer Converter"] = {
 
 # --- Money ---
 
-def _mortgage_overpay(v, fmt):
-    price, deposit = v["Price (£)"], v["Deposit (£)"]
-    rate, years = v["Annual rate (%)"], v["Years"]
-    overpay = v["Overpayment (£/month)"]
-    if None in (price, deposit, rate, years, overpay):
-        return None
-    balance = price - deposit
-    months = int(years * 12)
-    if balance <= 0 or months <= 0 or overpay < 0 or rate <= -100 \
-            or deposit < 0:
-        return None
-    i = rate / 100 / 12
-    payment = balance / months if i == 0 else \
-        balance * i / (1 - (1 + i) ** -months)
-
-    def run(extra):
-        bal, total_interest, month = balance, 0.0, 0
-        while bal > 0 and month < 1200:
-            interest = bal * i
-            total_interest += interest
-            bal -= payment + extra - interest
-            month += 1
-        # still owing after 100 years of simulation: report no
-        # result rather than a silently truncated term (the credit
-        # card tool does the same at its cap)
-        return (month, total_interest) if bal <= 0 else None
-
-    base = run(0)
-    new = run(overpay)
-    if base is None or new is None:
-        return None
-    base_months, base_interest = base
-    new_months, new_interest = new
-    saved_years = (base_months - new_months) / 12
-    rows = [f"{new_months // 12}y {new_months % 12}m",
-            f"{base_months - new_months} months",
-            money(new_interest), money(base_interest - new_interest),
-            money(payment + overpay)]
-    return money(base_interest - new_interest), "interest saved", rows, \
-        f"Overpaying {money(overpay)} a month clears it " \
-        f"{saved_years:.1f} years early"
-
-
 def _emergency_fund(v, fmt):
     monthly = v["Monthly essentials (£)"]
     saved = v["Already saved (£)"]
@@ -3840,16 +3848,6 @@ def _net_worth(v, fmt):
         "Assets minus debts — the savings rate is what moves it"
 
 
-MONEY_CALCULATORS["Mortgage Overpayment"] = {
-    "fields": [num("Price (£)"), num("Deposit (£)"),
-               num("Annual rate (%)"), num("Years"),
-               num("Overpayment (£/month)")],
-    "rows": ["New term", "Time saved", "Interest with overpay",
-             "Interest saved", "Monthly outlay"],
-    "compute": _mortgage_overpay,
-    "about": "What a monthly overpayment actually does: term cut, "
-             "and the interest you never pay.",
-}
 MONEY_CALCULATORS["Emergency Fund"] = {
     "fields": [num("Monthly essentials (£)"),
                num("Already saved (£)", optional=True)],
@@ -5709,10 +5707,10 @@ def _r2_weight_trajectory_chart(v):
 
 
 BODY_CALCULATORS["Weight-Loss Trajectory"] = {
-    "fields": [num("Current weight (kg)", "92"),
-               num("Target weight (kg)", "80"),
-               choice("Mode", ["Project from rate", "Adaptive TDEE check",
+    "fields": [choice("Mode", ["Project from rate", "Adaptive TDEE check",
                                "Change between two weights"]),
+               num("Current weight (kg)", "92"),
+               num("Target weight (kg)", "80"),
                num("Weekly loss rate (kg)", "0.5"),
                num("Recent intake (kcal/day)", optional=True),
                num("Weight lost (kg)", optional=True),

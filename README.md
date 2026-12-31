@@ -2,7 +2,7 @@
 
 A converter and calculator app that started life in 2022 as metres/feet and
 kilograms/stone. A sidebar of colour-coded mode pills switches between
-nine books — 126 tools in all. Within each book the sidebar groups
+nine books — 125 tools in all. Within each book the sidebar groups
 the tools under light section headings (Workshop, for example:
 Thermo & Fluids, 3D Printing, Mechanics, Electrical, DIY & Home), so
 the lists stay scannable; pins, search and keyboard navigation are
@@ -10,7 +10,10 @@ unaffected. A Dec 2026 compaction trimmed four tools and folded six
 overlapping pairs into single tools with a mode selector (BMR & TDEE,
 Discount & VAT with VAT add/remove built in, ROI & CAGR, Filament &
 Spool, Resistor Code reading bands both ways, and Weight Change as a
-mode of Weight-Loss Trajectory) — saved pins, history, presets, notes
+mode of Weight-Loss Trajectory). A follow-up tidy folded Mortgage
+Overpayment into Mortgage (one optional overpayment field) and
+rehoused three tools — Base Converter to Dev, One-Rep Max to Sport,
+Percentage to Maths. Saved pins, history, presets, notes
 and inputs under the old names are migrated automatically on load:
 
 **Engineering** — the unit converter:
@@ -39,7 +42,7 @@ and inputs under the old names are migrated automatically on load:
 
 **Body** — BMI, BMR & TDEE (both BMR formulas plus maintenance and
 deficit/surplus targets in one), body fat (US Navy), ideal weight,
-macros, protein, water intake, one-rep max, sleep cycles,
+macros, protein, water intake, sleep cycles,
 weight-loss trajectory (projected target date from a weekly rate,
 back-solve your true TDEE from recent intake and weigh-ins, or a
 simple start-vs-current change check).
@@ -48,18 +51,19 @@ simple start-vs-current change check).
 for offline use, optional custom rate, major-currency table), compound
 interest (with an optional inflation rate and a real-terms balance,
 plus optional portfolio pie weights splitting the monthly contribution
-and the end balance), savings goal, salary converter, percentage,
+and the end balance), savings goal, salary converter,
 tip & split, discount & VAT (a second discount stacks in sequence —
 promos plus staff discount — and with no discount entered it is the
-plain VAT add/remove tool, at any rate), loan payment, mortgage,
-unit price (with
+plain VAT add/remove tool, at any rate), loan payment, mortgage
+(with an optional monthly overpayment showing the term cut and the
+interest saved), unit price (with
 two-pack comparison), ROI & CAGR, pay rise, rule of 72, inflation, UK
 take-home pay (2025/26 tax — England/Wales/NI or Scottish bands — NI,
 pension, student loan including Plan 5, and an optional bonus with its
 marginal rate; with a where-it-goes chart), student loan projector
 (year-by-year balance, total repaid and write-off for every plan),
 stamp duty, break-even, credit card payoff (with
-balance curve), mortgage overpayment, emergency fund, net worth,
+balance curve), emergency fund, net worth,
 graduate offer comparator (two offers through the same 2025/26
 engine — net pay, pension, commute, sign-on, 3-year gap), club
 treasurer splitter (invoice split with rookie discounts, subsidy,
@@ -77,7 +81,7 @@ tzdata package (`py -m pip install tzdata`) for daylight-saving rules.
 negative-split pacing; per-km splits for 5K), VO2 max, heart rate
 zones, calories burned, Elo rating, NFL passer rating, fantasy points
 (kickers included), kicking & punting (launch speed, angle and apex
-from distance and hang time), pace, barbell plate loader.
+from distance and hang time), pace, barbell plate loader, one-rep max.
 
 **Kitchen** — grams to cups (per-ingredient densities), oven temperatures
 (°C / °F / Gas Mark), recipe scaler (paste the whole ingredient list;
@@ -89,8 +93,8 @@ splitter (batch ingredients to per-portion calories, protein and cost).
 
 **Maths** — statistics for a list of numbers (mode, quartiles, both
 standard deviations, standard error, 95% confidence interval, IQR
-outliers, histogram chart), ratio, fraction, quadratic solver
-(with plotted parabola and complex roots), Pythagoras, base converter,
+outliers, histogram chart), ratio, fraction, percentage, quadratic solver
+(with plotted parabola and complex roots), Pythagoras,
 GCD & LCM, combinations, section properties (area, centroid, second
 moment of area, section modulus and radius of gyration for rectangle,
 hollow box, circle, tube and I-beam), linear regression (least-squares
@@ -124,7 +128,7 @@ maths).
 
 **Dev** — colour converter (hex / RGB / HSL, with live swatch and WCAG
 contrast ratios), Unix timestamp converter, bitwise operations,
-character info (codepoint, UTF-8 bytes, HTML entity), CIDR/subnet
+base converter, character info (codepoint, UTF-8 bytes, HTML entity), CIDR/subnet
 calculator, Base64 & URL codec, cron expression explainer (with next
 run times), file transfer time, text hashes.
 

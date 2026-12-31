@@ -227,12 +227,15 @@ def test_bakers_percentages():
 
 
 def test_mortgage_overpayment_saves():
-    out = C.MONEY_CALCULATORS["Mortgage Overpayment"]["compute"](
+    # Mortgage Overpayment folded into Mortgage (audit #5): the
+    # overpayment rows carry the old tool's outputs verbatim
+    out = C.MONEY_CALCULATORS["Mortgage"]["compute"](
         {"Price (£)": 250000.0, "Deposit (£)": 25000.0,
          "Annual rate (%)": 4.5, "Years": 25.0,
          "Overpayment (£/month)": 200.0}, FMT)
-    assert money_of(out[0]) > 30000  # interest saved
-    assert out[2][1] == "67 months"
+    rows = dict(zip(C.MONEY_CALCULATORS["Mortgage"]["rows"], out[2]))
+    assert money_of(rows["Interest saved"]) > 30000
+    assert rows["Time saved"] == "67 months"
 
 
 def test_transfer_time():
@@ -1028,13 +1031,21 @@ def test_compound_chart_mirrors_compute_guards():
 
 
 def test_mortgage_overpay_unpayable_returns_none():
-    # 150-year term at 0.1%: the 1200-month simulation cap used to
-    # report a truncated "100y 0m" term as if it were the answer
-    out = C.MONEY_CALCULATORS["Mortgage Overpayment"]["compute"](
+    # 150-year term at 0.1% with an overpayment entered: the
+    # 1200-month simulation cap means no honest payoff figures —
+    # the merged tool reports no result rather than a truncated
+    # term (with no overpayment the same inputs are a plain
+    # analytic mortgage and do produce a result)
+    out = C.MONEY_CALCULATORS["Mortgage"]["compute"](
         {"Price (£)": 200000.0, "Deposit (£)": 20000.0,
          "Annual rate (%)": 0.1, "Years": 150.0,
-         "Overpayment (£/month)": 0.0}, FMT)
+         "Overpayment (£/month)": 200.0}, FMT)
     assert out is None
+    plain = C.MONEY_CALCULATORS["Mortgage"]["compute"](
+        {"Price (£)": 200000.0, "Deposit (£)": 20000.0,
+         "Annual rate (%)": 0.1, "Years": 150.0,
+         "Overpayment (£/month)": None}, FMT)
+    assert plain is not None
 
 
 def test_negative_dimension_guards():
@@ -1139,3 +1150,156 @@ def test_cli_calc_base64_positional_is_not_a_field(capsys):
     assert converter.calc_command(
         ["Base64 / URL Codec", "Base64 decode", "SGVsbG8="]) == 0
     assert "Hello" in capsys.readouterr().out
+
+
+# --- audit #5 consolidation (mortgage merge + rehousing) ---------------------
+
+def test_merged_mortgage_plain_matches_pre_merge():
+    # frozen pre-merge _mortgage output for these inputs — the
+    # merged tool with no overpayment must reproduce it exactly,
+    # with the five overpayment rows shown as "—"
+    out = C.MONEY_CALCULATORS["Mortgage"]["compute"](
+        {"Price (£)": 250000.0, "Deposit (£)": 25000.0,
+         "Annual rate (%)": 4.5, "Years": 25.0,
+         "Overpayment (£/month)": None}, FMT)
+    assert out[0] == "£1,250.62" and out[1] == "per month"
+    assert out[2][:5] == ["£225,000.00", "£1,250.62", "£375,186.92",
+                          "£150,186.92", "10.0%"]
+    assert out[2][5:] == ["—"] * 5
+    assert out[3] == "Repayment mortgage, fixed rate for the " \
+        "whole term."
+    # an explicit zero overpayment is the plain mortgage too
+    zero = C.MONEY_CALCULATORS["Mortgage"]["compute"](
+        {"Price (£)": 250000.0, "Deposit (£)": 25000.0,
+         "Annual rate (%)": 4.5, "Years": 25.0,
+         "Overpayment (£/month)": 0.0}, FMT)
+    assert zero == out
+
+
+def test_merged_mortgage_overpay_matches_pre_merge():
+    # frozen pre-merge _mortgage_overpay outputs for these inputs —
+    # headline was the interest saved; in the merged tool the same
+    # figures live in the overpayment rows, verbatim
+    spec = C.MONEY_CALCULATORS["Mortgage"]
+    out = spec["compute"](
+        {"Price (£)": 250000.0, "Deposit (£)": 25000.0,
+         "Annual rate (%)": 4.5, "Years": 25.0,
+         "Overpayment (£/month)": 200.0}, FMT)
+    rows = dict(zip(spec["rows"], out[2]))
+    assert rows["New term (with overpay)"] == "19y 5m"
+    assert rows["Time saved"] == "67 months"
+    assert rows["Interest with overpay"] == "£112,729.32"
+    assert rows["Interest saved"] == "£37,457.60"
+    assert rows["Monthly outlay (with overpay)"] == "£1,450.62"
+    assert out[3] == "Overpaying £200.00 a month clears it " \
+        "5.6 years early"
+    # the plain-mortgage half is untouched by the overpayment
+    assert out[2][:5] == ["£225,000.00", "£1,250.62", "£375,186.92",
+                          "£150,186.92", "10.0%"]
+    # zero-rate edge: interest rows are £0.00 but the term still cuts
+    out0 = spec["compute"](
+        {"Price (£)": 300000.0, "Deposit (£)": 60000.0,
+         "Annual rate (%)": 0.0, "Years": 20.0,
+         "Overpayment (£/month)": 100.0}, FMT)
+    rows0 = dict(zip(spec["rows"], out0[2]))
+    assert rows0["New term (with overpay)"] == "18y 3m"
+    assert rows0["Time saved"] == "21 months"
+    assert rows0["Interest saved"] == "£0.00"
+    assert rows0["Monthly outlay (with overpay)"] == "£1,100.00"
+
+
+def test_consolidation_moves_and_count():
+    assert "Mortgage Overpayment" not in C.MONEY_CALCULATORS
+    assert "One-Rep Max" in C.SPORT_CALCULATORS
+    assert "One-Rep Max" not in C.BODY_CALCULATORS
+    assert "Base Converter" in C.DEV_CALCULATORS
+    assert "Base Converter" not in C.MATHS_CALCULATORS
+    assert "Percentage" in C.MATHS_CALCULATORS
+    assert "Percentage" not in C.MONEY_CALCULATORS
+    books = (C.BODY_CALCULATORS, C.MONEY_CALCULATORS,
+             C.DATE_CALCULATORS, C.SPORT_CALCULATORS,
+             C.KITCHEN_CALCULATORS, C.MATHS_CALCULATORS,
+             C.WORKSHOP_CALCULATORS, C.DEV_CALCULATORS)
+    # 106 calculators + 19 Engineering categories + the pair
+    # converter = 125 items (was 126 before the mortgage merge)
+    assert sum(len(b) for b in books) == 105
+
+
+def test_selectors_sit_first():
+    # direction/mode selectors lead their forms (audit #5 tidy) —
+    # field order only; every label is unchanged, so saved inputs,
+    # snapshots and quick-bar numeric positions are unaffected
+    dv = C.MONEY_CALCULATORS["Discount & VAT"]["fields"]
+    assert dv[0]["label"] == "Direction"
+    assert [f["label"] for f in dv[1:]] == [
+        "Price (£)", "Discount (%)", "Second discount (%)",
+        "Rate (%)"]
+    wt = C.BODY_CALCULATORS["Weight-Loss Trajectory"]["fields"]
+    assert wt[0]["label"] == "Mode"
+    rc = C.WORKSHOP_CALCULATORS["Resistor Code"]["fields"]
+    assert rc[0]["label"] == "Direction"
+    es = C.WORKSHOP_CALCULATORS["E-Steps Calibration"]["fields"]
+    assert es[0]["label"] == "Firmware"
+
+
+def test_migration_audit5_merge_and_moves():
+    gui = _gui_module()
+    data = {
+        "pins": ["Money:Mortgage Overpayment", "Maths:Base Converter",
+                 "Body:One-Rep Max", "Money:Percentage",
+                 "Money:Mortgage"],
+        "pin_groups": {"Money:Mortgage Overpayment": "Home"},
+        "notes": {"Money:Mortgage Overpayment": "check ERCs"},
+        "inputs": {
+            "Money:Mortgage": {"Price (£)": "300000"},
+            "Money:Mortgage Overpayment": {
+                "Price (£)": "250000", "Deposit (£)": "25000",
+                "Overpayment (£/month)": "200"},
+            "Maths:Base Converter": {"Value": "FF",
+                                     "From base": "Hexadecimal (16)"},
+            "Body:One-Rep Max": {"Weight lifted (kg)": "100",
+                                 "Reps": "5"},
+            "Money:Percentage": {"Calculation": "What % of",
+                                 "First value": "50",
+                                 "Second value": "200"},
+        },
+        "history": [
+            {"mode": "Money", "item": "Mortgage Overpayment",
+             "result": "£37,457.60",
+             "inputs": {"Overpayment (£/month)": "200"}},
+            {"mode": "Body", "item": "One-Rep Max",
+             "result": "116.7 kg"},
+        ],
+        "presets": {
+            "house": {"mode": "Money", "item": "Mortgage Overpayment",
+                      "inputs": {"Price (£)": "250000"}},
+            "hex": {"mode": "Maths", "item": "Base Converter",
+                    "inputs": {"Value": "FF"}},
+        },
+        "last_mode": "Maths", "last_item": "Base Converter",
+    }
+    out = gui.migrate_state_keys(data)
+    assert out["pins"] == ["Money:Mortgage", "Dev:Base Converter",
+                           "Sport:One-Rep Max", "Maths:Percentage"]
+    assert out["pin_groups"] == {"Money:Mortgage": "Home"}
+    assert out["notes"] == {"Money:Mortgage": "check ERCs"}
+    # the surviving Mortgage snapshot wins its own fields; the
+    # merged-in Overpayment snapshot fills the gaps, including the
+    # Overpayment field itself
+    assert out["inputs"]["Money:Mortgage"] == {
+        "Price (£)": "300000", "Deposit (£)": "25000",
+        "Overpayment (£/month)": "200"}
+    assert out["inputs"]["Dev:Base Converter"] == {
+        "Value": "FF", "From base": "Hexadecimal (16)"}
+    assert out["inputs"]["Sport:One-Rep Max"] == {
+        "Weight lifted (kg)": "100", "Reps": "5"}
+    assert out["inputs"]["Maths:Percentage"]["First value"] == "50"
+    hist = {(h["mode"], h["item"]) for h in out["history"]}
+    assert hist == {("Money", "Mortgage"), ("Sport", "One-Rep Max")}
+    over_hist = [h for h in out["history"]
+                 if h["item"] == "Mortgage"][0]
+    assert over_hist["inputs"] == {"Overpayment (£/month)": "200"}
+    assert out["presets"]["house"]["item"] == "Mortgage"
+    assert out["presets"]["hex"]["mode"] == "Dev"
+    assert (out["last_mode"], out["last_item"]) == \
+        ("Dev", "Base Converter")
