@@ -176,6 +176,95 @@ MODE_FOOTER_SUB = {
     "Dev": "Runs locally — nothing leaves the machine",
 }
 
+# Sidebar grouping (compaction step 3): with ~130 tools the flat
+# per-mode lists got long, so each mode's tools sit under light
+# section headings. Display order only — MODE_ITEMS order (and
+# therefore quick-bar search, chaining and saved state) is
+# untouched, and any item missing from a mode's groups (custom
+# tools) is appended unheaded by _row_plan. Date stays flat: four
+# tools don't need sections.
+MODE_GROUPS = {
+    "Engineering": [
+        ("Everyday", ["Length", "Mass", "Temperature", "Area", "Volume",
+                      "Speed", "Time", "Angle"]),
+        ("Engineering", ["Pressure", "Force", "Torque", "Power",
+                         "Energy", "Frequency"]),
+        ("Flow & Data", ["Density", "Flow Rate", "Data Storage",
+                         "Data Transfer Rate"]),
+        ("Pairs", [PAIR_CATEGORY]),
+    ],
+    "Body": [
+        ("Body & Weight", ["BMI", "Body Fat", "Ideal Weight",
+                           "Weight-Loss Trajectory"]),
+        ("Calories & Nutrition", ["BMR & TDEE", "Macros", "Protein",
+                                  "Water Intake"]),
+        ("Training & Sleep", ["One-Rep Max", "Sleep Cycles"]),
+    ],
+    "Money": [
+        ("Pay, Tax & Offers", ["UK Take-Home Pay", "Salary Converter",
+                               "Pay Rise", "Graduate Offer Comparator"]),
+        ("Saving & Investing", ["Compound Interest", "Savings Goal",
+                                "ROI & CAGR", "Rule of 72", "Inflation",
+                                "Emergency Fund", "Net Worth",
+                                "Student Loan Projector"]),
+        ("Borrowing & Property", ["Mortgage", "Loan Payment",
+                                  "Mortgage Overpayment",
+                                  "Credit Card Payoff", "Stamp Duty"]),
+        ("Everyday & Splitting", [CURRENCY_ITEM, "Percentage",
+                                  "Discount & VAT", "Unit Price",
+                                  "Tip & Split", "Break-Even",
+                                  "Club Treasurer Splitter",
+                                  "Bill Settler", "Journey Cost"]),
+    ],
+    "Sport": [
+        ("Running & Fitness", ["Pace", "Race Splits", "Race Predictor",
+                               "VO2 Max", "Heart Rate Zones",
+                               "Calories Burned"]),
+        ("Football & Fantasy", ["Passer Rating", "Fantasy Points",
+                                "Kicking & Punting"]),
+        ("Gym & Ratings", ["Plate Loader", "Elo Rating"]),
+    ],
+    "Kitchen": [
+        ("Conversion & Scaling", ["Grams to Cups", "Oven Temperature",
+                                  "Recipe Scaler", "Baker's Percentages",
+                                  "Air Fryer Converter"]),
+        ("Cooking & Prep", ["Rice & Pasta", "Roast Timer",
+                            "Meal-Prep Splitter"]),
+    ],
+    "Maths": [
+        ("Numbers & Algebra", ["Fraction", "Ratio", "GCD & LCM",
+                               "Combinations", "Quadratic Solver",
+                               "Base Converter"]),
+        ("Geometry & Data", ["Pythagoras", "Section Properties",
+                             "Statistics", "Linear Regression"]),
+    ],
+    "Workshop": [
+        ("Thermo & Fluids", ["Brayton Cycle", "Compressible Flow",
+                             "Heat Exchanger (LMTD & NTU)",
+                             "Flue Gas & FGR"]),
+        ("3D Printing", ["Filament & Spool", "Print Job Cost",
+                         "Volumetric Flow", "E-Steps Calibration",
+                         "Input Shaper & PA"]),
+        ("Mechanics", ["Thread & Tap Drill", "Bolt Torque & Preload",
+                       "Gear Ratio", "Stress & Safety Factor",
+                       "Beam Bending"]),
+        ("Electrical", ["Ohm's Law", "Voltage Divider", "LED Resistor",
+                        "Resistor Code", "Resistors in Series / Parallel",
+                        "RC Filter Cutoff", "Capacitor Code", "555 Timer",
+                        "Battery Runtime", "Wire Gauge (AWG)",
+                        "Electricity Cost"]),
+        ("DIY & Home", ["Paint Calculator", "Concrete Calculator",
+                        "Tile & Flooring Estimator", "Fuel Economy"]),
+    ],
+    "Dev": [
+        ("Text & Encoding", ["Colour Converter", "Base64 / URL Codec",
+                             "Character Info", "Hash"]),
+        ("Time & Data", ["Unix Timestamp", "Cron Explainer",
+                         "Transfer Time"]),
+        ("Numbers & Network", ["Bitwise", "CIDR / Subnet"]),
+    ],
+}
+
 # Each mode gets its own accent colour (Apple system colours)
 THEMES = {
     "Engineering": ("#0a84ff", "#0060df"),   # system blue
@@ -228,6 +317,158 @@ class _FormulaDict(dict):
 
     def __missing__(self, key):
         return "—"
+
+
+# --- compaction migration ---------------------------------------------------
+# The Dec 2026 compaction trimmed four tools and merged six pairs.
+# State (pins, history, presets, notes, saved inputs) is keyed
+# "Mode:Tool", so old keys are remapped on load — nothing the user
+# saved is lost. State belonging to trimmed tools is dropped: its
+# pins and presets would point at tools that no longer exist.
+# Table order matters for saved inputs: when two old tools land on
+# one merged tool, the source listed first wins field collisions
+# (its fields are the superset, or the surviving half of the pair).
+
+STATE_KEY_REMAPS = {
+    "Body:TDEE & Calories": "Body:BMR & TDEE",
+    "Body:BMR": "Body:BMR & TDEE",
+    "Body:Weight Change": "Body:Weight-Loss Trajectory",
+    "Money:VAT": "Money:Discount & VAT",
+    "Money:ROI": "Money:ROI & CAGR",
+    "Money:CAGR": "Money:ROI & CAGR",
+    "Workshop:Filament Cost": "Workshop:Filament & Spool",
+    "Workshop:Filament Length & Spool": "Workshop:Filament & Spool",
+    "Workshop:Resistor Finder": "Workshop:Resistor Code",
+}
+
+STATE_KEY_DROPS = {"Sport:Steps", "Workshop:Board Feet",
+                   "Workshop:Square Footage", "Dev:Generator"}
+
+# field labels that changed name inside a merged tool's snapshot
+_SNAPSHOT_RENAMES = {
+    "Money:VAT": {"Amount (£)": "Price (£)"},
+    "Money:CAGR": {"Start value (£)": "Amount invested (£)",
+                   "End value (£)": "Amount returned (£)",
+                   "Years": "Years held (optional)"},
+    "Workshop:Filament Length & Spool": {"Weight (g)":
+                                         "Filament used (g)"},
+}
+
+# mode/direction markers so a restored snapshot opens the merged
+# tool in the shape the user last used the old one in
+_SNAPSHOT_MARKERS = {
+    "Body:Weight Change": {"Mode": "Change between two weights"},
+    "Workshop:Resistor Finder": {"Direction": "Value → bands"},
+}
+
+
+def _remap_snapshot(old_key, snapshot):
+    if not isinstance(snapshot, dict):
+        return snapshot
+    out = dict(snapshot)
+    for before, after in _SNAPSHOT_RENAMES.get(old_key, {}).items():
+        if before in out and after not in out:
+            out[after] = out.pop(before)
+        else:
+            out.pop(before, None)
+    for label, value in _SNAPSHOT_MARKERS.get(old_key, {}).items():
+        out[label] = value
+    return out
+
+
+def _migrate_inputs(inputs):
+    out = {}
+    # surviving tools' own snapshots first (highest priority)
+    for key, snap in inputs.items():
+        if key not in STATE_KEY_REMAPS and key not in STATE_KEY_DROPS:
+            out[key] = snap
+    # then the remapped sources, field by field, in table order
+    for old_key, new_key in STATE_KEY_REMAPS.items():
+        if old_key not in inputs:
+            continue
+        snap = _remap_snapshot(old_key, inputs[old_key])
+        if not isinstance(snap, dict):
+            out.setdefault(new_key, snap)
+            continue
+        merged = dict(out.get(new_key) or {})
+        for label, value in snap.items():
+            merged.setdefault(label, value)
+        out[new_key] = merged
+    return out
+
+
+def migrate_state_keys(data):
+    """Remap tool-keyed state from before the compaction, in place."""
+    if not isinstance(data, dict):
+        return data
+    if isinstance(data.get("pins"), list):
+        pins = []
+        for key in data["pins"]:
+            if key in STATE_KEY_DROPS:
+                continue
+            new = STATE_KEY_REMAPS.get(key, key)
+            if new not in pins:
+                pins.append(new)
+        data["pins"] = pins
+    if isinstance(data.get("pin_groups"), dict):
+        groups = {}
+        for key, group in data["pin_groups"].items():
+            if key not in STATE_KEY_DROPS:
+                groups.setdefault(STATE_KEY_REMAPS.get(key, key), group)
+        data["pin_groups"] = groups
+    if isinstance(data.get("notes"), dict):
+        notes = {}
+        for key, text in data["notes"].items():
+            if key in STATE_KEY_DROPS:
+                continue
+            new = STATE_KEY_REMAPS.get(key, key)
+            if new in notes and notes[new] != text:
+                notes[new] = notes[new] + "\n" + text
+            else:
+                notes.setdefault(new, text)
+        data["notes"] = notes
+    if isinstance(data.get("inputs"), dict):
+        data["inputs"] = _migrate_inputs(data["inputs"])
+    if isinstance(data.get("history"), list):
+        history = []
+        for entry in data["history"]:
+            if not isinstance(entry, dict):
+                continue
+            key = f"{entry.get('mode')}:{entry.get('item')}"
+            if key in STATE_KEY_DROPS:
+                continue
+            new = STATE_KEY_REMAPS.get(key)
+            if new:
+                mode, _, item = new.partition(":")
+                entry = {**entry, "mode": mode, "item": item}
+            history.append(entry)
+        data["history"] = history
+    if isinstance(data.get("presets"), dict):
+        presets = {}
+        for name, preset in data["presets"].items():
+            if not isinstance(preset, dict):
+                continue
+            key = f"{preset.get('mode')}:{preset.get('item')}"
+            if key in STATE_KEY_DROPS:
+                continue
+            new = STATE_KEY_REMAPS.get(key)
+            if new:
+                mode, _, item = new.partition(":")
+                preset = {**preset, "mode": mode, "item": item}
+                if isinstance(preset.get("inputs"), dict):
+                    preset["inputs"] = _remap_snapshot(
+                        key, preset["inputs"])
+            presets[name] = preset
+        data["presets"] = presets
+    last_key = f"{data.get('last_mode')}:{data.get('last_item')}"
+    if last_key in STATE_KEY_DROPS:
+        data.pop("last_item", None)
+    elif last_key in STATE_KEY_REMAPS:
+        mode, _, item = STATE_KEY_REMAPS[last_key].partition(":")
+        data["last_mode"], data["last_item"] = mode, item
+    return data
+
+
 CURRENCIES = ["GBP", "USD", "EUR", "JPY", "AUD", "CAD", "CHF", "CNY", "INR",
               "NZD", "SEK", "NOK", "DKK", "PLN", "HKD", "SGD"]
 
@@ -510,7 +751,9 @@ class ConverterApp(ctk.CTk):
         if not isinstance(data.get("places", 4), int) or \
                 not 0 <= data.get("places", 4) <= 8:
             data.pop("places", None)
-        return data
+        # remap pins/history/presets/notes/inputs saved under tool
+        # names the compaction trimmed or merged away
+        return migrate_state_keys(data)
 
     @staticmethod
     def _write_state_file(path, payload):
@@ -753,6 +996,7 @@ class ConverterApp(ctk.CTk):
             scrollbar_button_hover_color=HOVER)
         self.rows_frame.pack(fill="both", expand=True, padx=8)
         self.rows = []
+        self.row_headings = []
         self.build_rows()
 
         footer = ctk.CTkFrame(bar, fg_color="transparent")
@@ -796,16 +1040,50 @@ class ConverterApp(ctk.CTk):
                 pill.configure(fg_color=CONTROL, hover_color=HOVER,
                                text_color=TEXT)
 
+    def _row_plan(self):
+        """Sidebar display plan: ("group", title) and ("item", name)
+        pairs. Grouped tools sit under their MODE_GROUPS heading;
+        anything not in a group (custom tools) is appended unheaded,
+        so nothing in MODE_ITEMS can ever vanish from the sidebar."""
+        items = MODE_ITEMS[self.mode]
+        groups = MODE_GROUPS.get(self.mode)
+        if not groups:
+            return [("item", name) for name in items]
+        plan, seen = [], set()
+        for title, names in groups:
+            present = [n for n in names if n in items and n not in seen]
+            if not present:
+                continue
+            plan.append(("group", title))
+            for name in present:
+                plan.append(("item", name))
+                seen.add(name)
+        for name in items:
+            if name not in seen:
+                plan.append(("item", name))
+        return plan
+
     def build_rows(self):
         for row in self.rows:
             row.destroy()
         self.rows = []
-        for name in MODE_ITEMS[self.mode]:
+        for heading in self.row_headings:
+            heading.destroy()
+        self.row_headings = []
+        for kind, value in self._row_plan():
+            if kind == "group":
+                label = ctk.CTkLabel(
+                    self.rows_frame, text=value.upper(),
+                    font=self.font_section, text_color=FAINT, anchor="w")
+                label.pack(fill="x", padx=8, pady=(12, 2))
+                self.row_headings.append(label)
+                continue
             button = ctk.CTkButton(
-                self.rows_frame, text=name, font=self.font_label, anchor="w",
-                height=34, corner_radius=8, fg_color="transparent",
-                hover_color=CONTROL, text_color=TEXT,
-                command=lambda n=name: self.select_item(n))
+                self.rows_frame, text=value, font=self.font_label,
+                anchor="w", height=34, corner_radius=8,
+                fg_color="transparent", hover_color=CONTROL,
+                text_color=TEXT,
+                command=lambda n=value: self.select_item(n))
             button.pack(fill="x", pady=1)
             self.rows.append(button)
         self.paint_rows()
@@ -1538,12 +1816,9 @@ class ConverterApp(ctk.CTk):
             area_box.focus_set()
         elif self.entries:
             self.entries[0].focus_set()
-        # inline helpers: Today for date tools, Now for the timestamp,
-        # a fresh roll for the Generator
+        # inline helpers: Today for date tools, Now for the timestamp
         helper = None
-        if self.selection == "Generator":
-            helper = ("↻  Generate fresh", lambda: self.update_result())
-        elif self.selection == "Unix Timestamp":
+        if self.selection == "Unix Timestamp":
             helper = ("Now", lambda: self._fill_now())
         elif self.mode == "Date":
             helper = ("Today", lambda: self._fill_today())

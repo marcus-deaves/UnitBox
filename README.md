@@ -2,7 +2,16 @@
 
 A converter and calculator app that started life in 2022 as metres/feet and
 kilograms/stone. A sidebar of colour-coded mode pills switches between
-nine books — 136 tools in all:
+nine books — 126 tools in all. Within each book the sidebar groups
+the tools under light section headings (Workshop, for example:
+Thermo & Fluids, 3D Printing, Mechanics, Electrical, DIY & Home), so
+the lists stay scannable; pins, search and keyboard navigation are
+unaffected. A Dec 2026 compaction trimmed four tools and folded six
+overlapping pairs into single tools with a mode selector (BMR & TDEE,
+Discount & VAT with VAT add/remove built in, ROI & CAGR, Filament &
+Spool, Resistor Code reading bands both ways, and Weight Change as a
+mode of Weight-Loss Trajectory) — saved pins, history, presets, notes
+and inputs under the old names are migrated automatically on load:
 
 **Engineering** — the unit converter:
 
@@ -28,10 +37,12 @@ nine books — 136 tools in all:
 - **Temperature** — °C, °F, kelvin (with an absolute-zero guard)
 - **Classic pairs** — metres ↔ feet/inches, kilograms ↔ stone/pounds
 
-**Body** — BMI, BMR, TDEE & calories, body fat (US Navy), ideal weight,
-macros, protein, water intake, one-rep max, weight change, sleep cycles,
-weight-loss trajectory (projected target date from a weekly rate, or
-back-solve your true TDEE from recent intake and weigh-ins).
+**Body** — BMI, BMR & TDEE (both BMR formulas plus maintenance and
+deficit/surplus targets in one), body fat (US Navy), ideal weight,
+macros, protein, water intake, one-rep max, sleep cycles,
+weight-loss trajectory (projected target date from a weekly rate,
+back-solve your true TDEE from recent intake and weigh-ins, or a
+simple start-vs-current change check).
 
 **Money** — live currency converter (rates from open.er-api.com, cached
 for offline use, optional custom rate, major-currency table), compound
@@ -39,9 +50,10 @@ interest (with an optional inflation rate and a real-terms balance,
 plus optional portfolio pie weights splitting the monthly contribution
 and the end balance), savings goal, salary converter, percentage,
 tip & split, discount & VAT (a second discount stacks in sequence —
-promos plus staff discount), loan payment, mortgage, VAT add/remove,
+promos plus staff discount — and with no discount entered it is the
+plain VAT add/remove tool, at any rate), loan payment, mortgage,
 unit price (with
-two-pack comparison), ROI, pay rise, CAGR, rule of 72, inflation, UK
+two-pack comparison), ROI & CAGR, pay rise, rule of 72, inflation, UK
 take-home pay (2025/26 tax — England/Wales/NI or Scottish bands — NI,
 pension, student loan including Plan 5, and an optional bonus with its
 marginal rate; with a where-it-goes chart), student loan projector
@@ -65,7 +77,7 @@ tzdata package (`py -m pip install tzdata`) for daylight-saving rules.
 negative-split pacing; per-km splits for 5K), VO2 max, heart rate
 zones, calories burned, Elo rating, NFL passer rating, fantasy points
 (kickers included), kicking & punting (launch speed, angle and apex
-from distance and hang time), steps, pace, barbell plate loader.
+from distance and hang time), pace, barbell plate loader.
 
 **Kitchen** — grams to cups (per-ingredient densities), oven temperatures
 (°C / °F / Gas Mark), recipe scaler (paste the whole ingredient list;
@@ -85,15 +97,16 @@ hollow box, circle, tube and I-beam), linear regression (least-squares
 fit, R², predictions and a scatter chart).
 
 **Workshop** — Ohm's law (any two of V/I/R/P), voltage divider, LED
-resistor, resistors in series/parallel, electricity cost, filament cost
-and filament length/spool for 3D prints, resistor colour codes (reader
-and finder, with a drawn resistor), square footage, paint calculator,
+resistor, resistors in series/parallel, electricity cost, filament &
+spool for 3D prints (print cost and length plus spool contents in
+one), resistor colour codes (bands→value and value→bands in one tool,
+with a drawn resistor), paint calculator,
 concrete calculator, battery runtime, wire gauge (AWG), 3D print job
 cost (now with failure-rate and printer depreciation costs, and seven
 filament materials), fuel economy, E-steps calibration (Marlin E-steps
 or Klipper rotation_distance, plus a wall-thickness flow check),
 RC filter cutoff, capacitor
-code reader, 555 timer, tile & flooring estimator, board feet, ISO
+code reader, 555 timer, tile & flooring estimator, ISO
 metric thread & tap drill (tap drill, minor/pitch diameters, tensile
 stress area, ISO 273 clearance holes, heat-set insert and self-tap
 pilot holes), bolt torque & preload (proof loads for classes 4.6–12.9
@@ -113,7 +126,7 @@ maths).
 contrast ratios), Unix timestamp converter, bitwise operations,
 character info (codepoint, UTF-8 bytes, HTML entity), CIDR/subnet
 calculator, Base64 & URL codec, cron expression explainer (with next
-run times), file transfer time, UUID/password generator, text hashes.
+run times), file transfer time, text hashes.
 
 The calculator selections were picked from Omni Calculator's health, finance,
 sports, food and maths catalogues (the ones relevant to training, weight

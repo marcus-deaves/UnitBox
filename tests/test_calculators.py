@@ -131,9 +131,13 @@ def test_sleep_cycles():
 # --------------------------------------------------------------- workshop
 
 def test_resistor_finder():
-    out = C.WORKSHOP_CALCULATORS["Resistor Finder"]["compute"](
-        {"Resistance (Ω)": 4700.0, "Tolerance": "±5% (gold)"}, FMT)
+    # the finder lives on inside Resistor Code as "Value → bands"
+    out = C.WORKSHOP_CALCULATORS["Resistor Code"]["compute"](
+        {"Direction": "Value → bands", "Resistance (Ω)": 4700.0,
+         "Tolerance": "±5% (gold)"}, FMT)
     assert out[2][:4] == ["Yellow", "Violet", "Red", "Gold"]
+    assert out[4][:4] == ["Band 1", "Band 2", "Multiplier band",
+                          "Tolerance band"]
 
 
 def test_awg_24():
@@ -145,8 +149,9 @@ def test_awg_24():
 
 def test_filament_constant_shared():
     grams = 240.53
-    out = C.WORKSHOP_CALCULATORS["Filament Length & Spool"]["compute"](
-        {"Weight (g)": grams, "Material": "PLA",
+    out = C.WORKSHOP_CALCULATORS["Filament & Spool"]["compute"](
+        {"Filament used (g)": grams, "Material": "PLA",
+         "Spool price (£)": None, "Spool weight (g)": None,
          "Spool total weight (g)": None, "Empty spool weight (g)": None},
         FMT)
     expected = grams / (1.24 * C.FILAMENT_G_PER_METRE)
@@ -324,8 +329,9 @@ def test_absolute_zero_rejected_by_engine():
 
 def test_zero_division_guards():
     # each of these used to raise ZeroDivisionError
-    assert C.MONEY_CALCULATORS["VAT"]["compute"](
-        {"Amount (£)": 100.0, "Rate (%)": -100.0,
+    assert C.MONEY_CALCULATORS["Discount & VAT"]["compute"](
+        {"Price (£)": 100.0, "Discount (%)": None,
+         "Second discount (%)": None, "Rate (%)": -100.0,
          "Direction": "Remove VAT (gross → net)"}, FMT) is None
     assert C.WORKSHOP_CALCULATORS["E-Steps Calibration"]["compute"](
         {"Current E-steps": 93.0, "Requested (mm)": 0.0,
@@ -740,10 +746,11 @@ def test_r2_esteps_klipper_rotation_distance():
 
 
 def test_r2_discount_vat_stacked():
-    headline, _unit, rows, _note = _r2(
+    headline, _unit, rows, _note, _names = _r2(
         _calc.MONEY_CALCULATORS, "Discount & VAT", {
             "Price (£)": 100.0, "Discount (%)": 20.0,
-            "Second discount (%)": 15.0})
+            "Second discount (%)": 15.0, "Rate (%)": 20.0,
+            "Direction": "Add VAT (net → gross)"})
     assert headline == "£68.00"          # sequential, not additive
     assert rows[2] == "32.0%"            # combined discount
 
@@ -800,3 +807,180 @@ def test_r2_scratchpad_constants():
         "staff_disc = 15\n100 * (1 - staff_disc / 100)",
         {"staff_disc": 15.0})
     assert lines == ["15", "85"]
+
+
+# --------------------------------------- compaction (trim/merge/group)
+
+PERSON = {"Sex": "Male", "Weight (kg)": 80.0, "Height (cm)": 180.0,
+          "Age": 30.0}
+
+
+def test_compaction_bmr_tdee_merged():
+    out = C.BODY_CALCULATORS["BMR & TDEE"]["compute"](
+        {**PERSON, "Activity level": "Moderately active"}, FMT)
+    # old BMR tool's rows, unchanged (Mifflin 1,780 by hand)
+    assert out[2][:4] == ["1,780 kcal", "1,854 kcal", "12,460 kcal",
+                          "74 kcal"]
+    # old TDEE tool's rows, unchanged, headline = maintenance
+    assert out[2][4:] == ["2,759 kcal", "2,259 kcal", "1,759 kcal",
+                          "3,259 kcal"]
+    assert out[0] == "2,759"
+    assert "BMR" not in C.BODY_CALCULATORS
+    assert "TDEE & Calories" not in C.BODY_CALCULATORS
+
+
+def test_compaction_weight_change_in_trajectory():
+    out = C.BODY_CALCULATORS["Weight-Loss Trajectory"]["compute"](
+        {"Mode": "Change between two weights", "Start weight (kg)": 92.0,
+         "Current weight (kg)": 88.0, "Goal weight (kg)": None,
+         "Start date": "", "Rate (kg/week)": 0.5,
+         "Measured current (kg)": None, "Check date": ""}, FMT)
+    assert out[0] == "+4.3"              # % lost, as the old tool showed
+    assert out[2] == ["+4.0 kg", "+4.3%", "88.0 kg", "92.0 kg"]
+    assert "Weight Change" not in C.BODY_CALCULATORS
+
+
+def test_compaction_vat_in_discount():
+    spec = C.MONEY_CALCULATORS["Discount & VAT"]["compute"]
+    add = spec({"Price (£)": 100.0, "Discount (%)": None,
+                "Second discount (%)": None, "Rate (%)": 20.0,
+                "Direction": "Add VAT (net → gross)"}, FMT)
+    assert add[0] == "£120.00"
+    assert add[2] == ["£100.00", "£20.00", "£120.00"]
+    remove = spec({"Price (£)": 120.0, "Discount (%)": None,
+                   "Second discount (%)": None, "Rate (%)": 20.0,
+                   "Direction": "Remove VAT (gross → net)"}, FMT)
+    assert remove[2] == ["£100.00", "£20.00", "£120.00"]
+    assert "VAT" not in C.MONEY_CALCULATORS
+
+
+def test_compaction_roi_cagr_merged():
+    out = C.MONEY_CALCULATORS["ROI & CAGR"]["compute"](
+        {"Amount invested (£)": 1000.0, "Amount returned (£)": 1500.0,
+         "Years held (optional)": 3.0}, FMT)
+    assert out[0] == "+50.00"
+    assert out[2] == ["+50.00%", "£500.00", "+14.47%", "1.50×",
+                      "£1,500.00"]
+    assert "ROI" not in C.MONEY_CALCULATORS
+    assert "CAGR" not in C.MONEY_CALCULATORS
+
+
+def test_compaction_filament_merged():
+    spec = C.WORKSHOP_CALCULATORS["Filament & Spool"]["compute"]
+    priced = spec({"Filament used (g)": 100.0, "Material": "PLA",
+                   "Spool price (£)": 20.0, "Spool weight (g)": 1000.0,
+                   "Spool total weight (g)": None,
+                   "Empty spool weight (g)": None}, FMT)
+    assert priced[0] == "£2.00" and priced[2][1] == "£2.00"
+    spool = spec({"Filament used (g)": 240.53, "Material": "PLA",
+                  "Spool price (£)": None, "Spool weight (g)": None,
+                  "Spool total weight (g)": 800.0,
+                  "Empty spool weight (g)": 200.0}, FMT)
+    assert spool[2][4] == "600" and spool[2][5] == "201.17"
+    assert spool[2][6] == "24"
+    assert "Filament Cost" not in C.WORKSHOP_CALCULATORS
+    assert "Filament Length & Spool" not in C.WORKSHOP_CALCULATORS
+
+
+def test_compaction_resistor_merged():
+    spec = C.WORKSHOP_CALCULATORS["Resistor Code"]
+    bands = spec["compute"](
+        {"Direction": "Bands → value", "Band 1": "Red", "Band 2": "Red",
+         "Multiplier band": "Brown", "Tolerance band": "Gold"},
+        FMT)
+    assert bands[0] == "220 Ω"
+    assert "Resistor Finder" not in C.WORKSHOP_CALCULATORS
+    # chart dispatch must not need a Direction key (legacy callers)
+    chart = spec["chart"]({"Band 1": "Red", "Band 2": "Red",
+                           "Multiplier band": "Brown",
+                           "Tolerance band": "None"})
+    assert chart["type"] == "resistor" and len(chart["bands"]) == 3
+
+
+def test_compaction_trims_gone():
+    assert "Steps" not in C.SPORT_CALCULATORS
+    assert "Board Feet" not in C.WORKSHOP_CALCULATORS
+    assert "Square Footage" not in C.WORKSHOP_CALCULATORS
+    assert "Generator" not in C.DEV_CALCULATORS
+
+
+def _gui_module():
+    import importlib.machinery
+    import importlib.util
+    import os
+    path = os.path.join(os.path.dirname(__file__), "..",
+                        "converter_gui.pyw")
+    loader = importlib.machinery.SourceFileLoader("unitbox_gui", path)
+    spec = importlib.util.spec_from_loader("unitbox_gui", loader)
+    module = importlib.util.module_from_spec(spec)
+    loader.exec_module(module)
+    return module
+
+
+def test_migration_remaps_keys_everywhere():
+    gui = _gui_module()
+    data = {
+        "pins": ["Body:BMR", "Workshop:Resistor Finder", "Sport:Steps",
+                 "Body:BMR & TDEE"],
+        "pin_groups": {"Body:TDEE & Calories": "Health",
+                       "Dev:Generator": "Misc"},
+        "notes": {"Money:CAGR": "portfolio", "Money:ROI": "trades"},
+        "inputs": {
+            "Money:VAT": {"Amount (£)": "100", "Rate (%)": "20",
+                          "Direction": "Add VAT (net → gross)"},
+            "Money:CAGR": {"Start value (£)": "1000",
+                           "End value (£)": "1500", "Years": "3"},
+            "Workshop:Filament Length & Spool": {"Weight (g)": "250",
+                                                 "Material": "PETG"},
+            "Body:Weight Change": {"Start (kg)": "92",
+                                   "Current (kg)": "88"},
+            "Sport:Steps": {"Steps": "10000"},
+        },
+        "history": [
+            {"mode": "Workshop", "item": "Resistor Finder",
+             "result": "4.7 kΩ"},
+            {"mode": "Sport", "item": "Steps", "result": "7.8 km"},
+            {"mode": "Body", "item": "BMI", "result": "24.7"},
+        ],
+        "presets": {
+            "vat check": {"mode": "Money", "item": "VAT",
+                          "inputs": {"Amount (£)": "50"}},
+            "steps pin": {"mode": "Sport", "item": "Steps",
+                          "inputs": {}},
+        },
+        "last_mode": "Workshop", "last_item": "Board Feet",
+    }
+    out = gui.migrate_state_keys(data)
+    assert out["pins"] == ["Body:BMR & TDEE", "Workshop:Resistor Code"]
+    assert out["pin_groups"] == {"Body:BMR & TDEE": "Health"}
+    # notes concatenate rather than overwrite
+    assert "portfolio" in out["notes"]["Money:ROI & CAGR"]
+    assert "trades" in out["notes"]["Money:ROI & CAGR"]
+    vat = out["inputs"]["Money:Discount & VAT"]
+    assert vat["Price (£)"] == "100" and "Amount (£)" not in vat
+    cagr = out["inputs"]["Money:ROI & CAGR"]
+    assert cagr == {"Amount invested (£)": "1000",
+                    "Amount returned (£)": "1500",
+                    "Years held (optional)": "3"}
+    fil = out["inputs"]["Workshop:Filament & Spool"]
+    assert fil["Filament used (g)"] == "250"
+    traj = out["inputs"]["Body:Weight-Loss Trajectory"]
+    assert traj["Mode"] == "Change between two weights"
+    assert "Sport:Steps" not in out["inputs"]
+    assert [h["item"] for h in out["history"]] == ["Resistor Code",
+                                                   "BMI"]
+    preset = out["presets"]["vat check"]
+    assert preset["item"] == "Discount & VAT"
+    assert preset["inputs"] == {"Price (£)": "50"}
+    assert "steps pin" not in out["presets"]
+    assert "last_item" not in out  # pointed at a trimmed tool
+
+
+def test_migration_keeps_current_state_untouched():
+    gui = _gui_module()
+    data = {"pins": ["Body:BMI"],
+            "inputs": {"Body:BMI": {"Weight (kg)": "80"}},
+            "history": [{"mode": "Body", "item": "BMI",
+                         "result": "24.7"}],
+            "last_mode": "Body", "last_item": "BMI"}
+    assert gui.migrate_state_keys(data) == data

@@ -51,7 +51,10 @@ def _bmi(v, fmt):
     return f"{bmi:.1f}", "", rows, "BMI = weight / height² · healthy range 18.5–24.9"
 
 
-def _bmr(v, fmt):
+def _bmr_tdee(v, fmt):
+    # BMR and TDEE were separate tools until the compaction merge:
+    # TDEE's inputs were BMR's plus activity, and its first row was
+    # the BMR — one tool now shows both sets of rows
     sex, weight, height, age = v["Sex"], v["Weight (kg)"], v["Height (cm)"], v["Age"]
     if min(weight, height, age) <= 0:
         return None
@@ -61,9 +64,14 @@ def _bmr(v, fmt):
     else:
         mifflin = 10 * weight + 6.25 * height - 5 * age - 161
         harris = 9.247 * weight + 3.098 * height - 4.330 * age + 447.593
+    tdee = mifflin * ACTIVITY[v["Activity level"]]
     rows = [f"{mifflin:,.0f} kcal", f"{harris:,.0f} kcal",
-            f"{mifflin * 7:,.0f} kcal", f"{mifflin / 24:,.0f} kcal"]
-    return f"{mifflin:,.0f}", "kcal / day", rows, "Mifflin-St Jeor equation"
+            f"{mifflin * 7:,.0f} kcal", f"{mifflin / 24:,.0f} kcal",
+            f"{tdee:,.0f} kcal", f"{tdee - 500:,.0f} kcal",
+            f"{tdee - 1000:,.0f} kcal", f"{tdee + 500:,.0f} kcal"]
+    return f"{tdee:,.0f}", "kcal / day", rows, \
+        "Maintenance is the Mifflin-St Jeor BMR scaled by activity; " \
+        "a 500 kcal deficit ≈ 0.5 kg lost per week"
 
 
 ACTIVITY = {
@@ -73,18 +81,6 @@ ACTIVITY = {
     "Very active": 1.725,
     "Athlete": 1.9,
 }
-
-
-def _tdee(v, fmt):
-    sex, weight, height, age = v["Sex"], v["Weight (kg)"], v["Height (cm)"], v["Age"]
-    if min(weight, height, age) <= 0:
-        return None
-    bmr = 10 * weight + 6.25 * height - 5 * age + (5 if sex == "Male" else -161)
-    tdee = bmr * ACTIVITY[v["Activity level"]]
-    rows = [f"{bmr:,.0f} kcal", f"{tdee:,.0f} kcal", f"{tdee - 500:,.0f} kcal",
-            f"{tdee - 1000:,.0f} kcal", f"{tdee + 500:,.0f} kcal"]
-    return f"{tdee:,.0f}", "kcal / day", rows, \
-        "Maintenance calories. A 500 kcal deficit ≈ 0.5 kg lost per week."
 
 
 def _body_fat(v, fmt):
@@ -244,19 +240,14 @@ BODY_CALCULATORS = {
         "rows": ["Category", "Healthy minimum", "Healthy maximum", "Over healthy max"],
         "compute": _bmi,
     },
-    "BMR": {
-        "fields": [choice("Sex", ["Male", "Female"]), num("Weight (kg)"),
-                   num("Height (cm)"), num("Age")],
-        "rows": ["Mifflin-St Jeor", "Harris-Benedict", "Per week", "Per hour"],
-        "compute": _bmr,
-    },
-    "TDEE & Calories": {
+    "BMR & TDEE": {
         "fields": [choice("Sex", ["Male", "Female"]), num("Weight (kg)"),
                    num("Height (cm)"), num("Age"),
                    choice("Activity level", list(ACTIVITY), "Moderately active")],
-        "rows": ["BMR", "Maintenance", "Lose ~0.5 kg/week", "Lose ~1 kg/week",
+        "rows": ["Mifflin-St Jeor", "Harris-Benedict", "Per week", "Per hour",
+                 "Maintenance", "Lose ~0.5 kg/week", "Lose ~1 kg/week",
                  "Gain ~0.5 kg/week"],
-        "compute": _tdee,
+        "compute": _bmr_tdee,
     },
     "Body Fat": {
         "fields": [choice("Sex", ["Male", "Female"]), num("Height (cm)"),
@@ -299,11 +290,6 @@ BODY_CALCULATORS = {
         "rows": ["Pace per km", "Pace per mile", "Speed", "5K finish",
                  "10K finish", "Half marathon", "Marathon"],
         "compute": _pace,
-    },
-    "Weight Change": {
-        "fields": [num("Start weight (kg)"), num("Current weight (kg)")],
-        "rows": ["Change", "Change %", "Current", "Start"],
-        "compute": _weight_change,
     },
 }
 
@@ -433,19 +419,39 @@ def _discount_vat(v, fmt):
     price = v["Price (£)"]
     discount = v["Discount (%)"] or 0
     second = v.get("Second discount (%)") or 0
-    if price <= 0 or not (0 <= discount <= 100) \
+    rate = v.get("Rate (%)")
+    if rate is None:
+        rate = 20.0
+    if price is None or price <= 0 or rate <= -100 \
+            or not (0 <= discount <= 100) \
             or not (0 <= second <= 100):
         return None
+    if not discount and not second:
+        # no discounts: this is the plain VAT calculator (it was its
+        # own tool until the compaction merge) — net / VAT / gross at
+        # any rate, either direction, exactly as it behaved before
+        if v.get("Direction") == "Remove VAT (gross → net)":
+            net = price / (1 + rate / 100)
+            tax = price - net
+        else:
+            net, tax = price, price * rate / 100
+        rows = [money(net), money(tax), money(net + tax)]
+        return money(net + tax), "gross", rows, \
+            f"VAT at {rate:g}%.", ["Net", "VAT amount", "Gross"]
     after_first = price * (1 - discount / 100)
     final = after_first * (1 - second / 100)
     effective = (1 - final / price) * 100
     rows = [money(after_first), money(final), f"{effective:.1f}%",
-            money(price - final), money(final * 1.2),
-            money(final / 1.2), money(final - final / 1.2)]
+            money(price - final), money(final * (1 + rate / 100)),
+            money(final / (1 + rate / 100)),
+            money(final - final / (1 + rate / 100))]
+    names = ["After 1st discount", "After 2nd discount",
+             "Combined discount", "You save", f"Incl. {rate:g}% VAT",
+             "Excl. VAT", "VAT amount"]
     return money(final), "", rows, \
         "Discounts stack in sequence (a 20% promo then 15% staff is " \
-        "32% off, not 35%); VAT rows at the UK 20% rate, on the " \
-        "final price"
+        "32% off, not 35%); VAT rows at the chosen rate, on the " \
+        "final price", names
 
 
 def _loan(v, fmt):
@@ -464,19 +470,25 @@ def _loan(v, fmt):
     return money(monthly), "per month", rows, "Fixed-rate repayment loan / mortgage maths"
 
 
-def _roi(v, fmt):
+def _roi_cagr(v, fmt):
+    # ROI and CAGR were separate tools until the compaction merge:
+    # same three inputs (in, out, years), and each one's headline was
+    # already a row in the other — one tool now shows the union
     invested, returned = v["Amount invested (£)"], v["Amount returned (£)"]
     years = v["Years held (optional)"] or 0
-    if invested <= 0:
+    if invested is None or returned is None or invested <= 0:
         return None
     roi = (returned - invested) / invested * 100
-    rows = [f"{roi:+.2f}%", money(returned - invested)]
     if years > 0 and returned > 0:
-        rows.append(f"{((returned / invested) ** (1 / years) - 1) * 100:+.2f}%")
+        annualised = f"{((returned / invested) ** (1 / years) - 1) * 100:+.2f}%"
     else:
-        rows.append("—")
-    rows.append(money(returned))
-    return f"{roi:+.2f}", "%", rows, "Return on investment; annualised row needs years held"
+        annualised = "—"
+    rows = [f"{roi:+.2f}%", money(returned - invested), annualised,
+            f"{returned / invested:.2f}×", money(returned)]
+    return f"{roi:+.2f}", "%", rows, \
+        "Return on investment; the annualised row is the CAGR — the " \
+        "single yearly rate that turns the start value into the end " \
+        "value (it needs the years held)"
 
 
 def _pay_rise(v, fmt):
@@ -487,17 +499,6 @@ def _pay_rise(v, fmt):
     rows = [money(new), money(new - current), money(new / 12),
             money((new - current) / 12)]
     return money(new), "per year", rows, "Gross salary before and after the rise"
-
-
-def _cagr(v, fmt):
-    start, end, years = v["Start value (£)"], v["End value (£)"], v["Years"]
-    if start <= 0 or end <= 0 or years <= 0:
-        return None
-    cagr = ((end / start) ** (1 / years) - 1) * 100
-    rows = [f"{cagr:+.2f}%", f"{(end / start - 1) * 100:+.2f}%",
-            f"{end / start:.2f}×", money(end - start)]
-    return f"{cagr:+.2f}", "% per year", rows, \
-        "Compound annual growth rate — e.g. a Trading 212 portfolio"
 
 
 MONEY_CALCULATORS = {
@@ -540,7 +541,11 @@ MONEY_CALCULATORS = {
     },
     "Discount & VAT": {
         "fields": [num("Price (£)"), num("Discount (%)", optional=True),
-                   num("Second discount (%)", optional=True)],
+                   num("Second discount (%)", optional=True),
+                   num("Rate (%)", "20"),
+                   choice("Direction", ["Add VAT (net → gross)",
+                                        "Remove VAT (gross → net)"],
+                          "Add VAT (net → gross)")],
         "rows": ["After 1st discount", "After 2nd discount",
                  "Combined discount", "You save", "Incl. 20% VAT",
                  "Excl. VAT", "VAT amount"],
@@ -551,21 +556,17 @@ MONEY_CALCULATORS = {
         "rows": ["Monthly payment", "Total repaid", "Total interest", "Term"],
         "compute": _loan,
     },
-    "ROI": {
+    "ROI & CAGR": {
         "fields": [num("Amount invested (£)"), num("Amount returned (£)"),
                    num("Years held (optional)", optional=True)],
-        "rows": ["ROI", "Profit", "Annualised (CAGR)", "Returned"],
-        "compute": _roi,
+        "rows": ["ROI", "Profit", "Annualised (CAGR)", "Multiple",
+                 "Returned"],
+        "compute": _roi_cagr,
     },
     "Pay Rise": {
         "fields": [num("Current salary (£)"), num("Rise (%)")],
         "rows": ["New salary", "Annual increase", "New monthly", "Monthly increase"],
         "compute": _pay_rise,
-    },
-    "CAGR": {
-        "fields": [num("Start value (£)"), num("End value (£)"), num("Years")],
-        "rows": ["CAGR", "Total growth", "Multiple", "Gain"],
-        "compute": _cagr,
     },
 }
 
@@ -633,21 +634,6 @@ def _tdee_chart(v):
                       ("Lose 0.5 kg/wk", tdee - 500, "#2eb5a6"),
                       ("Lose 1 kg/wk", tdee - 1000, "#ffcc00"),
                       ("Gain 0.5 kg/wk", tdee + 500, "#ff9f0a")]}
-
-
-def _bmr_chart(v):
-    sex, weight, height, age = v["Sex"], v["Weight (kg)"], v["Height (cm)"], v["Age"]
-    if min(weight or 0, height or 0, age or 0) <= 0:
-        return None
-    if sex == "Male":
-        mifflin = 10 * weight + 6.25 * height - 5 * age + 5
-        harris = 13.397 * weight + 4.799 * height - 5.677 * age + 88.362
-    else:
-        mifflin = 10 * weight + 6.25 * height - 5 * age - 161
-        harris = 9.247 * weight + 3.098 * height - 4.330 * age + 447.593
-    return {"type": "bars", "unit": " kcal",
-            "items": [("Mifflin-St Jeor", mifflin, "accent"),
-                      ("Harris-Benedict", harris, "#636366")]}
 
 
 def _macros_chart(v):
@@ -762,33 +748,37 @@ def _pay_rise_chart(v):
                       ("After rise", current * (1 + rise / 100), "accent")]}
 
 
-def _cagr_chart(v):
-    start, end, years = v["Start value (£)"], v["End value (£)"], v["Years"]
-    if not start or not end or not years or start <= 0 or end <= 0 or years <= 0 or years > 100:
-        return None
-    rate = (end / start) ** (1 / years) - 1
-    points = [(y, start * (1 + rate) ** y) for y in
-              [i * years / 20 for i in range(21)]]
-    return {"type": "line", "y_format": "money",
-            "series": [{"points": points, "color": "accent", "label": "Value"}]}
+def _roi_cagr_chart(v):
+    # with years held, the old CAGR growth curve; without, the old
+    # ROI invested-vs-returned bars — both charts survive the merge
+    invested, returned = v["Amount invested (£)"], v["Amount returned (£)"]
+    years = v.get("Years held (optional)") or 0
+    if invested and returned and invested > 0 and returned > 0 \
+            and 0 < years <= 100:
+        rate = (returned / invested) ** (1 / years) - 1
+        points = [(y, invested * (1 + rate) ** y) for y in
+                  [i * years / 20 for i in range(21)]]
+        return {"type": "line", "y_format": "money",
+                "series": [{"points": points, "color": "accent",
+                            "label": "Value"}]}
+    return _roi_chart(v)
 
 
 # wired here, after the chart functions exist (the spec dicts above are
 # built before these functions are defined)
-MONEY_CALCULATORS["ROI"]["chart"] = _roi_chart
+MONEY_CALCULATORS["ROI & CAGR"]["chart"] = _roi_cagr_chart
 MONEY_CALCULATORS["Pay Rise"]["chart"] = _pay_rise_chart
-MONEY_CALCULATORS["CAGR"]["chart"] = _cagr_chart
 
 
 BODY_ABOUT = {
     "BMI": "Body mass index — your weight relative to your height. A rough "
            "screening number: it overstates fatness in muscular builds, which "
            "is why the body fat calculator exists too.",
-    "BMR": "Basal metabolic rate — the calories you'd burn in a day at "
-           "complete rest. Everything you actually do sits on top of this.",
-    "TDEE & Calories": "Total daily energy expenditure — your BMR scaled by "
-                       "activity. Eat at maintenance to hold weight; the rows "
-                       "below show the usual deficit and surplus targets.",
+    "BMR & TDEE": "Basal metabolic rate — the calories you'd burn in a day "
+                  "at complete rest — and total daily energy expenditure, "
+                  "that BMR scaled by activity. Eat at maintenance to hold "
+                  "weight; the rows show the usual deficit and surplus "
+                  "targets.",
     "Body Fat": "Estimates body fat percentage from tape measurements using "
                 "the US Navy circumference method — no scales or calipers "
                 "needed. Measure the waist at the navel, neck under the jaw.",
@@ -808,8 +798,6 @@ BODY_ABOUT = {
                    "programmes are written in.",
     "Pace": "Running pace from a distance and time, with the finish times "
             "that pace would give you over the standard race distances.",
-    "Weight Change": "How much you've lost (or gained) between two weigh-ins, "
-                     "as kilos and as a percentage of where you started.",
 }
 
 MONEY_ABOUT = {
@@ -826,19 +814,21 @@ MONEY_ABOUT = {
                   "one value as a percentage of another, and percentage change.",
     "Tip & Split": "Adds a tip to a bill and splits the total fairly between "
                    "everyone at the table.",
-    "Discount & VAT": "Price after a percentage discount, plus the UK 20% VAT "
-                      "picture — what it costs with VAT added and the VAT "
-                      "hiding inside a VAT-inclusive price.",
+    "Discount & VAT": "Price after a percentage discount, plus the VAT "
+                      "picture at any rate — what it costs with VAT added "
+                      "and the VAT hiding inside a VAT-inclusive price. "
+                      "Leave the discounts blank and it's the plain VAT "
+                      "calculator: net, VAT and gross, either direction.",
     "Loan Payment": "The fixed monthly payment on a loan or mortgage, and "
                     "what the borrowing really costs once interest is counted.",
-    "ROI": "Return on investment — profit as a percentage of what you put in. "
-           "Add the years held and it also gives the annualised (CAGR) rate.",
+    "ROI & CAGR": "Return on investment — profit as a percentage of what "
+                  "you put in. Add the years held and it also gives the "
+                  "annualised (CAGR) rate: the single yearly rate that "
+                  "turns the start value into the end value, and the "
+                  "honest way to describe a portfolio's performance.",
     "Pay Rise": "What a percentage pay rise is actually worth — new salary, "
                 "and the monthly difference that lands in your account "
                 "(before tax).",
-    "CAGR": "Compound annual growth rate — the single yearly rate that turns "
-            "the start value into the end value. The honest way to describe "
-            "a portfolio's performance.",
 }
 
 for _name, _text in BODY_ABOUT.items():
@@ -847,8 +837,7 @@ for _name, _text in MONEY_ABOUT.items():
     MONEY_CALCULATORS[_name]["about"] = _text
 
 BODY_CALCULATORS["BMI"]["chart"] = _bmi_chart
-BODY_CALCULATORS["BMR"]["chart"] = _bmr_chart
-BODY_CALCULATORS["TDEE & Calories"]["chart"] = _tdee_chart
+BODY_CALCULATORS["BMR & TDEE"]["chart"] = _tdee_chart
 BODY_CALCULATORS["Body Fat"]["chart"] = _body_fat_chart
 BODY_CALCULATORS["Ideal Weight"]["chart"] = _ideal_weight_chart
 BODY_CALCULATORS["Macros"]["chart"] = _macros_chart
@@ -992,22 +981,6 @@ def _passer_rating(v, fmt):
     return f"{rating:.1f}", "", rows, "NFL passer rating — 158.3 is a perfect game"
 
 
-def _steps(v, fmt):
-    steps = v["Steps"]
-    stride = v["Stride length (cm)"] or 78
-    weight = v["Weight (kg)"] or 0
-    if not steps or steps <= 0:
-        return None
-    km = steps * stride / 100000
-    rows = [f"{km:.2f} km", f"{km / 1.60934:.2f} miles",
-            f"{steps / 100:.0f} min"]
-    if weight > 0:
-        rows.append(f"{steps * 0.05 * weight / 70:,.0f} kcal")
-    else:
-        rows.append("—")
-    return f"{km:.2f}", "km", rows, "At a steady 100 steps a minute; calories are a rough estimate"
-
-
 SPORT_CALCULATORS = {
     "Race Predictor": {
         "fields": [num("Known distance (km)"), num("Known time (minutes)"),
@@ -1063,14 +1036,6 @@ SPORT_CALCULATORS = {
         "compute": _passer_rating,
         "about": "The NFL's quarterback rating from the box score — four "
                  "clamped components averaged into the famous 158.3 scale.",
-    },
-    "Steps": {
-        "fields": [num("Steps"), num("Stride length (cm)", optional=True),
-                   num("Weight (kg)", optional=True)],
-        "rows": ["Distance", "Miles", "Walking time", "Calories (rough)"],
-        "compute": _steps,
-        "about": "Turns a step count into distance using your stride length "
-                 "(78 cm if you don't know it).",
     },
 }
 SPORT_CALCULATORS["Pace"] = BODY_CALCULATORS.pop("Pace")
@@ -1576,20 +1541,45 @@ FILAMENTS = {"PETG": 1.27, "PLA": 1.24, "ABS": 1.05, "ASA": 1.07,
 FILAMENT_G_PER_METRE = 3.14159265 * 0.0875 ** 2 * 100
 
 
-def _filament_cost(v, fmt):
+def _filament_and_spool(v, fmt):
+    # Filament Cost and Filament Length & Spool were separate tools
+    # until the compaction merge: both turned a weight of filament
+    # into metres via the same density constant, one priced it and
+    # the other tracked the spool — one tool now does both, with "—"
+    # for whichever half has no inputs (the spool tool's own style)
     used = v["Filament used (g)"]
-    price = v["Spool price (£)"]
-    spool = v["Spool weight (g)"] or 1000
-    if not used or not price or used <= 0 or price <= 0 or spool <= 0:
+    if used is None or used <= 0:
         return None
-    per_gram = price / spool
     density = FILAMENTS[v["Material"]]
     grams_per_metre = FILAMENT_G_PER_METRE * density
     metres = used / grams_per_metre
-    rows = [money(used * per_gram), f"{metres:.1f} m", f"{spool / used:.1f}",
-            money(per_gram * grams_per_metre)]
-    return money(used * per_gram), "per print", rows, \
-        "1.75 mm filament; length from the material's density"
+    price = v.get("Spool price (£)")
+    spool = v.get("Spool weight (g)") or 1000
+    if price is not None and (price <= 0 or spool <= 0):
+        return None
+    total = v.get("Spool total weight (g)")
+    rows = [f"{metres:.1f} m"]
+    if price is not None:
+        per_gram = price / spool
+        rows += [money(used * per_gram), f"{spool / used:.1f}",
+                 money(per_gram * grams_per_metre)]
+        headline, unit = money(used * per_gram), "per print"
+    else:
+        rows += ["—", "—", "—"]
+        headline, unit = fmt(metres), "metres"
+    note = "1.75 mm filament; length from the material's density"
+    if total is None:
+        rows += ["—", "—", "—"]
+        if price is None:
+            note = "Add the spool's total weight to see what's " \
+                   "left on it."
+    else:
+        empty = v.get("Empty spool weight (g)") or 200
+        left = max(total - empty, 0)
+        rows += [fmt(left), fmt(left / grams_per_metre),
+                 f"{left // 25:.0f}"]
+        note = "Spool weight includes the empty spool itself."
+    return headline, unit, rows, note
 
 
 RESISTOR_DIGITS = {"Black": 0, "Brown": 1, "Red": 2, "Orange": 3, "Yellow": 4,
@@ -1626,24 +1616,39 @@ WORKSHOP_CALCULATORS = {
                  "get the other two. The bench calculator for LEDs, heaters "
                  "and the printer's wiring.",
     },
-    "Filament Cost": {
+    "Filament & Spool": {
         "fields": [choice("Material", list(FILAMENTS), "PETG"),
-                   num("Filament used (g)"), num("Spool price (£)"),
-                   num("Spool weight (g)", "1000", optional=True)],
-        "rows": ["Cost of print", "Length used", "Prints per spool", "Cost per metre"],
-        "compute": _filament_cost,
-        "about": "What a print actually costs in filament, and how many "
-                 "metres of the spool it ate.",
+                   num("Filament used (g)"),
+                   num("Spool price (£)", optional=True),
+                   num("Spool weight (g)", "1000", optional=True),
+                   num("Spool total weight (g)", optional=True),
+                   num("Empty spool weight (g)", optional=True)],
+        "rows": ["Length used", "Cost of print", "Prints per spool",
+                 "Cost per metre", "Filament on spool (g)",
+                 "Length on spool (m)", "25 g prints from spool"],
+        "compute": _filament_and_spool,
+        "about": "What a print actually costs in filament, how many "
+                 "metres of the spool it ate, and what's left on a "
+                 "part-used spool. Price and spool fields are "
+                 "optional — fill in whichever half you need.",
     },
     "Resistor Code": {
-        "fields": [choice("Band 1", list(RESISTOR_DIGITS), "Brown"),
+        "fields": [choice("Direction", ["Bands → value", "Value → bands"]),
+                   choice("Band 1", list(RESISTOR_DIGITS), "Brown"),
                    choice("Band 2", list(RESISTOR_DIGITS), "Black"),
                    choice("Multiplier band", list(RESISTOR_MULT), "Red"),
-                   choice("Tolerance band", list(RESISTOR_TOL), "Gold")],
+                   choice("Tolerance band", list(RESISTOR_TOL), "Gold"),
+                   num("Resistance (Ω)", optional=True),
+                   choice("Tolerance", ["±5% (gold)", "±1% (brown)"],
+                          "±5% (gold)")],
         "rows": ["Resistance", "Tolerance", "Ohms", "How it's built"],
-        "compute": _resistor,
-        "about": "Reads a 4-band resistor's colour code into ohms — quicker "
-                 "than squinting at the bands under bench light.",
+        "compute": _resistor,  # replaced by _resistor_code below,
+        # once the finder it wraps has been defined
+        "about": "Reads a 4-band resistor's colour code into ohms — "
+                 "quicker than squinting at the bands under bench "
+                 "light. Flip the direction and it works the other "
+                 "way: give it a resistance and it tells you which "
+                 "colour bands to look for in the parts drawer.",
     },
 }
 
@@ -1920,19 +1925,6 @@ def _mortgage(v, fmt):
             "Repayment mortgage, fixed rate for the whole term.")
 
 
-def _vat(v, fmt):
-    amount, rate = v["Amount (£)"], v["Rate (%)"]
-    if amount is None or rate is None or rate <= -100:
-        return None
-    if v["Direction"] == "Add VAT (net → gross)":
-        net, tax = amount, amount * rate / 100
-    else:
-        net, tax = amount / (1 + rate / 100), amount - amount / (1 + rate / 100)
-    return (f"£{net + tax:,.2f}", "gross",
-            [f"£{net:,.2f}", f"£{tax:,.2f}", f"£{net + tax:,.2f}"],
-            f"VAT at {rate:g}%.")
-
-
 def _pack_rates(price, size, unit):
     """(per 100 base units, per 1000, kind) for one pack, or None.
     kind keeps weights, volumes and item counts from being compared
@@ -1977,16 +1969,6 @@ MONEY_CALCULATORS["Mortgage"] = {
     "about": "Monthly repayment on a mortgage after the deposit, with the "
              "total interest over the term.",
 }
-MONEY_CALCULATORS["VAT"] = {
-    "fields": [num("Amount (£)"), num("Rate (%)", "20"),
-               choice("Direction", ["Add VAT (net → gross)",
-                                    "Remove VAT (gross → net)"],
-                      "Add VAT (net → gross)")],
-    "rows": ["Net", "VAT amount", "Gross"],
-    "compute": _vat,
-    "about": "Add VAT to a net price or strip it back out of a gross one "
-             "(UK standard rate 20%).",
-}
 MONEY_CALCULATORS["Unit Price"] = {
     "fields": [num("Price (£)"), num("Size"),
                choice("Size unit", ["grams (g)", "kilograms (kg)",
@@ -2009,17 +1991,6 @@ MONEY_CALCULATORS["Unit Price"] = {
 # ---------------------------------------------------------------------------
 # Extra Workshop calculators
 # ---------------------------------------------------------------------------
-
-def _square_footage(v, fmt):
-    length, width = v["Length"], v["Width"]
-    if length is None or width is None:
-        return None
-    factor = 1 if v["Unit"] == "metres" else 0.3048
-    area_m2 = length * factor * width * factor
-    return (fmt(area_m2 / factor ** 2), f"{v['Unit']}²",
-            [fmt(area_m2), fmt(area_m2 / 0.09290304), fmt(area_m2 / 0.83612736)],
-            "Length × width. For a room, measure the longest walls.")
-
 
 def _paint(v, fmt):
     length, width, height = v["Room length (m)"], v["Room width (m)"], \
@@ -2126,34 +2097,6 @@ def _kwh_cost(v, fmt):
             "What an appliance or the printer actually costs to run.")
 
 
-def _filament_length(v, fmt):
-    grams = v["Weight (g)"]
-    if grams is None:
-        return None
-    density = FILAMENTS[v["Material"]]
-    per_metre = density * FILAMENT_G_PER_METRE
-    metres = grams / per_metre
-    total = v["Spool total weight (g)"]
-    if total is None:
-        rows = [fmt(metres), "—", "—", "—"]
-        note = "Add the spool's total weight to see what's left on it."
-    else:
-        empty = v["Empty spool weight (g)"] or 200
-        left = max(total - empty, 0)
-        rows = [fmt(metres), fmt(left), fmt(left / per_metre),
-                f"{left // 25:.0f}"]
-        note = "Spool weight includes the empty spool itself."
-    return (fmt(metres), "metres", rows, note)
-
-
-WORKSHOP_CALCULATORS["Square Footage"] = {
-    "fields": [num("Length"), num("Width"),
-               choice("Unit", ["metres", "feet"], "metres")],
-    "rows": ["Area (m²)", "Area (ft²)", "Area (yd²)"],
-    "compute": _square_footage,
-    "about": "Floor or wall area in square metres, feet and yards — "
-             "flooring, turf, decking.",
-}
 WORKSHOP_CALCULATORS["Paint Calculator"] = {
     "fields": [num("Room length (m)"), num("Room width (m)"),
                num("Ceiling height (m)"),
@@ -2204,18 +2147,6 @@ WORKSHOP_CALCULATORS["Electricity Cost"] = {
     "about": "Running cost of anything electrical — the printer, a "
              "heater, a PC. UK price cap is around 24.5p per kWh.",
 }
-WORKSHOP_CALCULATORS["Filament Length & Spool"] = {
-    "fields": [choice("Material", list(FILAMENTS), "PETG"),
-               num("Weight (g)"), num("Spool total weight (g)", optional=True),
-               num("Empty spool weight (g)", optional=True)],
-    "rows": ["Length (m)", "Filament on spool (g)", "Length on spool (m)",
-             "25 g prints from spool"],
-    "compute": _filament_length,
-    "about": "Metres in a weight of 1.75 mm filament, and how much is "
-             "left on a part-used spool.",
-}
-
-
 # ---------------------------------------------------------------------------
 # Extra Sport calculators
 # ---------------------------------------------------------------------------
@@ -2364,29 +2295,25 @@ SPORT_CALCULATORS["Fantasy Points"] = {
 
 FORMULAS = {
     "BMI": "BMI = {Weight (kg)} ÷ ({Height (cm)} ÷ 100)²",
-    "BMR": "Mifflin-St Jeor: 10×{Weight (kg)} + 6.25×{Height (cm)} − 5×{Age} ± constant",
-    "TDEE & Calories": "TDEE = BMR × the {Activity level} activity factor",
+    "BMR & TDEE": "TDEE = Mifflin-St Jeor BMR × the {Activity level} activity factor",
     "Body Fat": "US Navy log formula from neck, waist and height",
     "Ideal Weight": "Devine: base weight + 2.3 kg per inch over 5 ft",
     "Macros": "{Daily calories (kcal)} kcal split as {Split}",
     "Protein": "{Weight (kg)} kg × the {Goal} protein rate",
     "Water Intake": "35 ml × {Weight (kg)} kg, + 0.35 L per 30 min of exercise",
     "One-Rep Max": "Epley: {Weight lifted (kg)} × (1 + {Reps} ÷ 30)",
-    "Weight Change": "{Start weight (kg)} − {Current weight (kg)} kg",
     "Compound Interest": "Balance = £{Starting amount (£)} grown monthly at {Annual return (%)}% over {Years} years",
     "Savings Goal": "Monthly payment to reach £{Target (£)} in {Years} years at {Annual return (%)}%",
     "Salary Converter": "Annual = hourly × {Hours per week} h/week × 52 weeks",
     "Percentage": "{Calculation}: {First value} and {Second value}",
     "Tip & Split": "£{Bill (£)} + {Tip (%)}%, split {People} ways",
-    "Discount & VAT": "£{Price (£)} less {Discount (%)}%, with 20% VAT shown",
+    "Discount & VAT": "£{Price (£)} less {Discount (%)}%, VAT at {Rate (%)}% ({Direction})",
     "Loan Payment": "£{Loan amount (£)} over {Years} years at {Annual rate (%)}% (annuity formula)",
-    "ROI": "({Amount returned (£)} − {Amount invested (£)}) ÷ {Amount invested (£)} × 100",
+    "ROI & CAGR": "({Amount returned (£)} ÷ {Amount invested (£)})^(1 ÷ {Years held (optional)}) − 1 annualised",
     "Pay Rise": "{Current salary (£)} × {Rise (%)}% rise",
-    "CAGR": "({End value (£)} ÷ {Start value (£)})^(1 ÷ {Years}) − 1",
     "Rule of 72": "Years to double ≈ 72 ÷ {Annual return (%)}",
     "Inflation": "£{Amount (£)} × (1 + {Inflation (%)}%)^{Years}",
     "Mortgage": "Loan £{Price (£)} − £{Deposit (£)}, {Years} years at {Annual rate (%)}%",
-    "VAT": "{Direction} at {Rate (%)}% on £{Amount (£)}",
     "Unit Price": "£{Price (£)} ÷ {Size} {Size unit}",
     "Race Predictor": "Riegel: T2 = T1 × (D2 ÷ D1)^1.06",
     "VO2 Max": "Daniels & Gilbert from {Distance (km)} km in {Time (minutes)} min",
@@ -2394,7 +2321,6 @@ FORMULAS = {
     "Calories Burned": "{Activity} METs × {Weight (kg)} kg × {Minutes} minutes",
     "Elo Rating": "Expected = 1 ÷ (1 + 10^(({Opponent rating} − {Your rating}) ÷ 400)), K = {K factor}",
     "Passer Rating": "NFL formula: {Completions}/{Attempts}, {Yards} yds, {Touchdowns} TD, {Interceptions} INT",
-    "Steps": "{Steps} steps × {Stride length (cm)} cm stride",
     "Pace": "{Distance (km)} km — pace per km and per mile",
     "Race Splits": "Even splits for {Distance} in {Target time}",
     "Fantasy Points": "{Scoring} scoring",
@@ -2405,13 +2331,10 @@ FORMULAS = {
     "Statistics": "Mean, median and spread of the numbers given",
     "Quadratic Solver": "x = (−{b} ± √({b}² − 4·{a}·{c})) ÷ 2·{a}",
     "Ohm's Law": "V = I × R · P = V × I",
-    "Filament Cost": "{Filament used (g)} g of {Material} from a £{Spool price (£)} spool",
-    "Resistor Code": "{Band 1} {Band 2} × {Multiplier band}, {Tolerance band}",
+    "Filament & Spool": "{Filament used (g)} g of {Material}; length = weight ÷ (density × 2.4053 g per metre)",
     "Voltage Divider": "Vout = {Input voltage (V)} × {R2 (Ω)} ÷ ({R1 (Ω)} + {R2 (Ω)})",
     "LED Resistor": "R = ({Supply (V)} − LED drop) ÷ ({Current (mA)} mA)",
     "Electricity Cost": "{Power (W)} W × {Hours per day} h/day at {Price per kWh (p)}p per kWh",
-    "Filament Length & Spool": "Length = weight ÷ (density × 2.4053 g per metre)",
-    "Square Footage": "{Length} × {Width} {Unit}",
     "Paint Calculator": "Walls = 2 × ({Room length (m)} + {Room width (m)}) × {Ceiling height (m)}, less 10%",
     "Concrete Calculator": "{Length (m)} × {Width (m)} × {Depth (cm)} cm deep",
     "Days Between": "{From} → {To}",
@@ -2443,8 +2366,8 @@ SLIDERS = {
     ("Pay Rise", "Rise (%)"): (0, 30, 0.5),
     ("Discount & VAT", "Discount (%)"): (0, 90, 1),
     ("Tip & Split", "Tip (%)"): (0, 40, 1),
-    ("VAT", "Rate (%)"): (0, 30, 0.5),
-    ("CAGR", "Years"): (1, 40, 1),
+    ("Discount & VAT", "Rate (%)"): (0, 30, 0.5),
+    ("ROI & CAGR", "Years held (optional)"): (1, 40, 1),
 }
 
 
@@ -3064,6 +2987,28 @@ def _resistor_finder(v, fmt):
         "Nearest 4-band marking — the value shown is what the bands read"
 
 
+def _resistor_code(v, fmt):
+    # Resistor Code and Resistor Finder were separate tools until
+    # the compaction merge — the same 4-band code read in the two
+    # directions. One tool now, with a direction switch; each
+    # direction keeps its own rows (the finder's are returned as
+    # dynamic row names)
+    if v.get("Direction") == "Value → bands":
+        out = _resistor_finder(v, fmt)
+        if out is None:
+            return None
+        return out[0], out[1], out[2], out[3], \
+            ["Band 1", "Band 2", "Multiplier band", "Tolerance band",
+             "Bands read"]
+    return _resistor(v, fmt)
+
+
+def _resistor_code_chart(v):
+    if v.get("Direction") == "Value → bands":
+        return _resistor_finder_chart(v)
+    return _resistor_chart(v)
+
+
 def _resistor_chart(v):
     bands = [v["Band 1"], v["Band 2"], v["Multiplier band"],
              v["Tolerance band"]]
@@ -3101,19 +3046,8 @@ def _hr_zones_chart(v):
     return {"type": "bars", "unit": " bpm", "items": items}
 
 
-WORKSHOP_CALCULATORS["Resistor Finder"] = {
-    "fields": [num("Resistance (Ω)"),
-               choice("Tolerance", ["±5% (gold)", "±1% (brown)"],
-                      "±5% (gold)")],
-    "rows": ["Band 1", "Band 2", "Multiplier band", "Tolerance band",
-             "Bands read"],
-    "compute": _resistor_finder,
-    "chart": _resistor_finder_chart,
-    "about": "The reverse of the Resistor Code reader: give it a "
-             "resistance and it tells you which colour bands to look for "
-             "in the parts drawer.",
-}
-WORKSHOP_CALCULATORS["Resistor Code"]["chart"] = _resistor_chart
+WORKSHOP_CALCULATORS["Resistor Code"]["compute"] = _resistor_code
+WORKSHOP_CALCULATORS["Resistor Code"]["chart"] = _resistor_code_chart
 SPORT_CALCULATORS["Heart Rate Zones"]["chart"] = _hr_zones_chart
 
 
@@ -3496,32 +3430,6 @@ def _transfer_time(v, fmt):
         "At the full rated speed — real transfers run 5–15% slower"
 
 
-def _generator(v, fmt):
-    import secrets
-    import string
-    import uuid
-    kind, count = v["Generate"], v["How many"]
-    if count is None or count < 1:
-        return None
-    count = min(int(count), 5)
-    out = []
-    for _ in range(count):
-        if kind == "UUID":
-            out.append(str(uuid.uuid4()))
-        elif kind == "PIN (6 digits)":
-            out.append("".join(secrets.choice(string.digits)
-                               for _ in range(6)))
-        else:
-            length = 16 if kind == "Password (16)" else 24
-            alphabet = string.ascii_letters + string.digits + "!@#$%^&*"
-            out.append("".join(secrets.choice(alphabet)
-                               for _ in range(length)))
-    rows = out + ["—"] * (5 - len(out))
-    return out[0][:30], "", rows, \
-        "Generated locally with the secrets module — change any option " \
-        "to generate a fresh set"
-
-
 def _hash_text(v, fmt):
     import hashlib
     raw = v["Text"] or ""
@@ -3573,15 +3481,6 @@ DEV_CALCULATORS["Transfer Time"] = {
     "compute": _transfer_time,
     "about": "How long a file really takes at a given connection "
              "speed — bits vs bytes handled properly.",
-}
-DEV_CALCULATORS["Generator"] = {
-    "fields": [choice("Generate", ["UUID", "Password (16)",
-                                   "Password (24)", "PIN (6 digits)"]),
-               num("How many", "1")],
-    "rows": ["1", "2", "3", "4", "5"],
-    "compute": _generator,
-    "about": "UUIDs, passwords and PINs from the local secrets "
-             "module — nothing leaves the machine.",
 }
 DEV_CALCULATORS["Hash"] = {
     "fields": [text("Text")],
@@ -3702,20 +3601,6 @@ def _tile_estimator(v, fmt):
         "Boxes of 10 — buy the wastage, cuts and breakages eat tiles"
 
 
-def _board_feet(v, fmt):
-    length, width, thick = v["Length (in)"], v["Width (in)"], \
-        v["Thickness (in)"]
-    qty = v["Quantity"]
-    if None in (length, width, thick) or min(length, width, thick) <= 0:
-        return None
-    qty = qty or 1
-    per = length * width * thick / 144
-    rows = [f"{per:.2f}", f"{per * qty:.2f}",
-            f"{per * qty * 0.0023597:.4f} m³", f"{qty:g}"]
-    return f"{per * qty:.2f}", "board feet", rows, \
-        "One board foot = 144 cubic inches (12×12×1)"
-
-
 WORKSHOP_CALCULATORS["E-Steps Calibration"] = {
     "fields": [choice("Firmware", ["Marlin (E-steps)",
                                    "Klipper (rotation_distance)"]),
@@ -3766,15 +3651,6 @@ WORKSHOP_CALCULATORS["Tile & Flooring Estimator"] = {
     "about": "Tiles for a rectangular room, with cutting wastage on "
              "top (10% if you leave it blank).",
 }
-WORKSHOP_CALCULATORS["Board Feet"] = {
-    "fields": [num("Length (in)"), num("Width (in)"),
-               num("Thickness (in)"), num("Quantity", optional=True)],
-    "rows": ["Per board", "Total", "Cubic metres", "Boards"],
-    "compute": _board_feet,
-    "about": "Timber volume in board feet — the unit lumber yards "
-             "actually price by — plus cubic metres.",
-}
-
 # --- Kitchen ---
 
 def _bakers_percent(v, fmt):
@@ -5658,6 +5534,20 @@ MONEY_CALCULATORS["Bill Settler"] = {
 
 def _r2_weight_trajectory(v, fmt):
     from datetime import date, timedelta
+    if v["Mode"] == "Change between two weights":
+        # the old standalone Weight Change tool, folded in as a mode:
+        # same inputs, same rows, same numbers
+        start = v.get("Start weight (kg)")
+        current = v["Current weight (kg)"]
+        if start is None or current is None or start <= 0 \
+                or current <= 0:
+            return None
+        out = _weight_change({"Start weight (kg)": start,
+                              "Current weight (kg)": current}, fmt)
+        if out is None:
+            return None
+        return out[0], out[1], out[2], out[3], \
+            ["Change", "Change %", "Current", "Start"]
     current = v["Current weight (kg)"]
     target = v["Target weight (kg)"]
     if current is None or target is None or current <= target \
@@ -5700,6 +5590,8 @@ def _r2_weight_trajectory(v, fmt):
 
 
 def _r2_weight_trajectory_chart(v):
+    if v["Mode"] == "Change between two weights":
+        return None
     current = v["Current weight (kg)"]
     target = v["Target weight (kg)"]
     if current is None or target is None or current <= target:
@@ -5728,11 +5620,13 @@ def _r2_weight_trajectory_chart(v):
 BODY_CALCULATORS["Weight-Loss Trajectory"] = {
     "fields": [num("Current weight (kg)", "92"),
                num("Target weight (kg)", "80"),
-               choice("Mode", ["Project from rate", "Adaptive TDEE check"]),
+               choice("Mode", ["Project from rate", "Adaptive TDEE check",
+                               "Change between two weights"]),
                num("Weekly loss rate (kg)", "0.5"),
                num("Recent intake (kcal/day)", optional=True),
                num("Weight lost (kg)", optional=True),
-               num("Over (weeks)", optional=True)],
+               num("Over (weeks)", optional=True),
+               num("Start weight (kg)", optional=True)],
     "rows": ["Weight to lose", "Weeks to target", "Daily deficit needed",
              "Weight in 4 weeks", "Weight in 8 weeks", "Weight in 12 weeks",
              "Implied true TDEE"],
@@ -5740,7 +5634,9 @@ BODY_CALCULATORS["Weight-Loss Trajectory"] = {
     "chart": _r2_weight_trajectory_chart,
     "about": "Project the road from today's weight to target at a "
              "weekly rate — or work backwards from what you actually "
-             "ate and lost to find your real-world TDEE.",
+             "ate and lost to find your real-world TDEE. The third mode "
+             "is the old Weight Change tool: start weight vs current, "
+             "as kilos and percent.",
 }
 
 
