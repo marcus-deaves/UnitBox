@@ -204,6 +204,9 @@ def _one_rep_max(v, fmt):
 
 def _mmss(seconds):
     seconds = int(round(seconds))
+    if seconds >= 3600:
+        return f"{seconds // 3600}:{(seconds % 3600) // 60:02d}:" \
+               f"{seconds % 60:02d}"
     return f"{seconds // 60}:{seconds % 60:02d}"
 
 
@@ -407,7 +410,8 @@ def _percentage(v, fmt):
 
 def _tip(v, fmt):
     bill, tip_pct, people = v["Bill (£)"], v["Tip (%)"], v["People"]
-    if bill <= 0 or people <= 0:
+    if bill is None or tip_pct is None or people is None \
+            or bill <= 0 or people <= 0 or tip_pct < 0:
         return None
     tip = bill * tip_pct / 100
     total = bill + tip
@@ -433,8 +437,10 @@ def _discount_vat(v, fmt):
         if v.get("Direction") == "Remove VAT (gross → net)":
             net = price / (1 + rate / 100)
             tax = price - net
-        else:
-            net, tax = price, price * rate / 100
+            rows = [money(net), money(tax), money(net + tax)]
+            return money(net), "net", rows, \
+                f"VAT at {rate:g}%.", ["Net", "VAT amount", "Gross"]
+        net, tax = price, price * rate / 100
         rows = [money(net), money(tax), money(net + tax)]
         return money(net + tax), "gross", rows, \
             f"VAT at {rate:g}%.", ["Net", "VAT amount", "Gross"]
@@ -676,6 +682,12 @@ def _compound_chart(v):
     monthly = v["Monthly contribution (£)"] or 0
     rate, years = v["Annual return (%)"], v["Years"]
     if principal is None or years is None or rate is None or years <= 0 or years > 100:
+        return None
+    # mirror _compound's guards, or the chart can draw (or divide by
+    # zero at inflation == -100) for inputs the compute rejected
+    inflation_peek = v.get("Inflation (%)")
+    if principal < 0 or rate <= -100 or \
+            (inflation_peek is not None and inflation_peek <= -100):
         return None
     i = rate / 100 / 12
     inflation = v.get("Inflation (%)")
@@ -953,7 +965,10 @@ def _elo(v, fmt):
     mine, theirs = v["Your rating"], v["Opponent rating"]
     if mine is None or theirs is None:
         return None
-    expected = 1 / (1 + 10 ** ((theirs - mine) / 400))
+    try:
+        expected = 1 / (1 + 10 ** ((theirs - mine) / 400))
+    except OverflowError:
+        return None
     score = {"Win": 1.0, "Draw": 0.5, "Loss": 0.0}[v["Result"]]
     k = float(v["K factor"])
     new = mine + k * (score - expected)
@@ -966,6 +981,8 @@ def _passer_rating(v, fmt):
     att, comp = v["Attempts"], v["Completions"]
     yards, tds, ints = v["Yards"], v["Touchdowns"], v["Interceptions"]
     if not att or att <= 0 or comp is None or yards is None or tds is None or ints is None:
+        return None
+    if min(comp, yards, tds, ints) < 0 or comp > att:
         return None
 
     def clamp(x):
@@ -1910,7 +1927,7 @@ def _mortgage(v, fmt):
     price, deposit = v["Price (£)"], v["Deposit (£)"]
     rate, years = v["Annual rate (%)"], v["Years"]
     if None in (price, deposit, rate, years) or years <= 0 \
-            or price <= deposit or price <= 0:
+            or price <= deposit or price <= 0 or deposit < 0:
         return None
     loan = price - deposit
     i = rate / 100 / 12
@@ -1919,9 +1936,9 @@ def _mortgage(v, fmt):
         return None
     monthly = loan / n if i == 0 else loan * i / (1 - (1 + i) ** -n)
     total = monthly * n
-    return (f"£{monthly:,.2f}", "per month",
-            [f"£{loan:,.0f}", f"£{monthly:,.2f}", f"£{total:,.0f}",
-             f"£{total - loan:,.0f}", f"{deposit / price * 100:.1f}%"],
+    return (money(monthly), "per month",
+            [money(loan), money(monthly), money(total),
+             money(total - loan), f"{deposit / price * 100:.1f}%"],
             "Repayment mortgage, fixed rate for the whole term.")
 
 
@@ -1929,7 +1946,7 @@ def _pack_rates(price, size, unit):
     """(per 100 base units, per 1000, kind) for one pack, or None.
     kind keeps weights, volumes and item counts from being compared
     against each other."""
-    if price is None or size is None or size <= 0:
+    if price is None or size is None or size <= 0 or price < 0:
         return None
     if unit == "items":
         per = price / size
@@ -1995,10 +2012,15 @@ MONEY_CALCULATORS["Unit Price"] = {
 def _paint(v, fmt):
     length, width, height = v["Room length (m)"], v["Room width (m)"], \
         v["Ceiling height (m)"]
-    if None in (length, width, height):
+    if None in (length, width, height) or \
+            min(length, width, height) <= 0:
         return None
     coats = int(v["Coats"])
-    coverage = v["Coverage (m² per litre)"] or 10
+    coverage = v["Coverage (m² per litre)"]
+    if coverage is None:
+        coverage = 10
+    if coverage <= 0:
+        return None
     walls = 2 * (length + width) * height * 0.9  # less 10% doors/windows
     litres = walls * coats / coverage
     import math as _math
@@ -2010,7 +2032,8 @@ def _paint(v, fmt):
 
 def _concrete(v, fmt):
     length, width, depth = v["Length (m)"], v["Width (m)"], v["Depth (cm)"]
-    if None in (length, width, depth):
+    if None in (length, width, depth) or \
+            min(length, width, depth) <= 0:
         return None
     import math as _math
     volume = length * width * depth / 100
@@ -2022,7 +2045,7 @@ def _concrete(v, fmt):
 
 def _voltage_divider(v, fmt):
     vin, r1, r2 = v["Input voltage (V)"], v["R1 (Ω)"], v["R2 (Ω)"]
-    if None in (vin, r1, r2) or (r1 + r2) == 0:
+    if None in (vin, r1, r2) or (r1 + r2) == 0 or r1 < 0 or r2 < 0:
         return None
     vout = vin * r2 / (r1 + r2)
     current = vin / (r1 + r2)
@@ -2307,9 +2330,12 @@ FORMULAS = {
     "Salary Converter": "Annual = hourly × {Hours per week} h/week × 52 weeks",
     "Percentage": "{Calculation}: {First value} and {Second value}",
     "Tip & Split": "£{Bill (£)} + {Tip (%)}%, split {People} ways",
-    "Discount & VAT": "£{Price (£)} less {Discount (%)}%, VAT at {Rate (%)}% ({Direction})",
+    "Discount & VAT": "Discounts stack multiplicatively; VAT at "
+                      "{Rate (%)}% — add: net × (1 + rate), "
+                      "remove: gross ÷ (1 + rate)",
     "Loan Payment": "£{Loan amount (£)} over {Years} years at {Annual rate (%)}% (annuity formula)",
-    "ROI & CAGR": "({Amount returned (£)} ÷ {Amount invested (£)})^(1 ÷ {Years held (optional)}) − 1 annualised",
+    "ROI & CAGR": "ROI = profit ÷ invested; CAGR = (returned ÷ "
+                  "invested)^(1 ÷ years) − 1, when years are given",
     "Pay Rise": "{Current salary (£)} × {Rise (%)}% rise",
     "Rule of 72": "Years to double ≈ 72 ÷ {Annual return (%)}",
     "Inflation": "£{Amount (£)} × (1 + {Inflation (%)}%)^{Years}",
@@ -2322,11 +2348,14 @@ FORMULAS = {
     "Elo Rating": "Expected = 1 ÷ (1 + 10^(({Opponent rating} − {Your rating}) ÷ 400)), K = {K factor}",
     "Passer Rating": "NFL formula: {Completions}/{Attempts}, {Yards} yds, {Touchdowns} TD, {Interceptions} INT",
     "Pace": "{Distance (km)} km — pace per km and per mile",
-    "Race Splits": "Even splits for {Distance} in {Target time}",
+    "Race Splits": "Cumulative splits for {Distance} in {Target time} "
+                   "— even, unless a negative-split % is set",
     "Fantasy Points": "{Scoring} scoring",
     "Grams to Cups": "{Ingredient} — grams per US cup from its density",
-    "Oven Temperature": "°F = °C × 9/5 + 32 · Gas Mark ≈ (°F − 250) ÷ 25",
-    "Recipe Scaler": "Every quantity × {Multiply by}",
+    "Oven Temperature": "°F = °C × 9/5 + 32 · Gas Mark from the "
+                        "standard table",
+    "Recipe Scaler": "Every quantity × the scale factor — the "
+                     "multiplier, or the pan-area ratio in pan mode",
     "Rice & Pasta": "{Food}: rice cooks to ×2.9, pasta to ×2.3 of dry weight",
     "Statistics": "Mean, median and spread of the numbers given",
     "Quadratic Solver": "x = (−{b} ± √({b}² − 4·{a}·{c})) ÷ 2·{a}",
@@ -2654,6 +2683,9 @@ def _battery_runtime(v, fmt):
     efficiency = 85.0 if efficiency is None else efficiency
     volts = v["Voltage (V)"]
     if not capacity or not load or capacity <= 0 or load <= 0:
+        return None
+    if efficiency <= 0 or efficiency > 100 or \
+            (volts is not None and volts < 0):
         return None
     hours = capacity * efficiency / 100 / load
     rows = [f"{hours:,.2f} h", f"{hours / 24:,.2f}",
@@ -3229,7 +3261,8 @@ def _take_home_chart(v):
 def _credit_card_chart(v):
     balance, apr, payment = v["Balance (£)"], v["APR (%)"], \
         v["Monthly payment (£)"]
-    if None in (balance, apr, payment) or balance <= 0 or payment <= 0:
+    if None in (balance, apr, payment) or balance <= 0 or payment <= 0 \
+            or apr < 0:
         return None
     i = apr / 100 / 12
     if payment <= balance * i:
@@ -3447,8 +3480,9 @@ DEV_CALCULATORS["CIDR / Subnet"] = {
     "rows": ["Network address", "Broadcast", "Subnet mask", "Prefix",
              "Usable hosts", "Usable range", "Your address"],
     "compute": _cidr,
-    "about": "Subnet maths for an IPv4 address with a prefix — "
-             "192.168.1.10/24 — network, broadcast, mask and host range.",
+    "about": "Subnet maths for an IPv4 or IPv6 address with a "
+             "prefix — 192.168.1.10/24 — network, broadcast, mask "
+             "and host range.",
 }
 DEV_CALCULATORS["Base64 / URL Codec"] = {
     "fields": [choice("Operation", ["Base64 encode", "Base64 decode",
@@ -3493,7 +3527,7 @@ DEV_CALCULATORS["Hash"] = {
 # --- Workshop ---
 
 def _esteps(v, fmt):
-    current, requested, measured = v["Current E-steps"], \
+    current, requested, measured = v["Current E-steps / rotation_distance"], \
         v["Requested (mm)"], v["Measured (mm)"]
     if None in (current, requested, measured) or measured <= 0 \
             or requested <= 0 or current <= 0:
@@ -3516,8 +3550,7 @@ def _esteps(v, fmt):
                  "New flow multiplier"]
         return f"{new_rd:.3f}", "rotation_distance", rows, \
             "Klipper: new rotation_distance = current × measured ÷ " \
-            "requested — the inverse of the Marlin ratio. Enter your " \
-            "current rotation_distance in the first box", names
+            "requested — the inverse of the Marlin ratio", names
     new_steps = current * requested / measured
     rows = [f"{new_steps:.1f}", f"{error:+.1f}%", direction,
             f"{current:g}", flow]
@@ -3604,7 +3637,8 @@ def _tile_estimator(v, fmt):
 WORKSHOP_CALCULATORS["E-Steps Calibration"] = {
     "fields": [choice("Firmware", ["Marlin (E-steps)",
                                    "Klipper (rotation_distance)"]),
-               num("Current E-steps"), num("Requested (mm)"),
+               num("Current E-steps / rotation_distance"),
+               num("Requested (mm)"),
                num("Measured (mm)"),
                num("Expected wall (mm)", optional=True),
                num("Measured wall (mm)", optional=True)],
@@ -3722,8 +3756,9 @@ KITCHEN_CALCULATORS["Air Fryer Converter"] = {
     "rows": ["Air fryer temperature", "Air fryer time",
              "Oven temp in °F", "Item 2", "Item 3"],
     "compute": _air_fryer,
-    "about": "Conventional oven instructions translated for an air "
-             "fryer: cooler and quicker, because the fan is closer. "
+    "about": "Oven instructions translated for an air fryer — the "
+             "usual rule is 20 °C cooler and about 20% less time than "
+             "a fan oven, because the fan is closer. "
              "Add items 2 and 3 and their start times stagger so "
              "everything finishes together.",
 }
@@ -3738,7 +3773,8 @@ def _mortgage_overpay(v, fmt):
         return None
     balance = price - deposit
     months = int(years * 12)
-    if balance <= 0 or months <= 0 or overpay < 0 or rate <= -100:
+    if balance <= 0 or months <= 0 or overpay < 0 or rate <= -100 \
+            or deposit < 0:
         return None
     i = rate / 100 / 12
     payment = balance / months if i == 0 else \
@@ -3751,10 +3787,17 @@ def _mortgage_overpay(v, fmt):
             total_interest += interest
             bal -= payment + extra - interest
             month += 1
-        return month, total_interest
+        # still owing after 100 years of simulation: report no
+        # result rather than a silently truncated term (the credit
+        # card tool does the same at its cap)
+        return (month, total_interest) if bal <= 0 else None
 
-    base_months, base_interest = run(0)
-    new_months, new_interest = run(overpay)
+    base = run(0)
+    new = run(overpay)
+    if base is None or new is None:
+        return None
+    base_months, base_interest = base
+    new_months, new_interest = new
     saved_years = (base_months - new_months) / 12
     rows = [f"{new_months // 12}y {new_months % 12}m",
             f"{base_months - new_months} months",
@@ -4470,8 +4513,14 @@ def _roast_time(v, fmt):
     if serve:
         parsed = _parse_time_text(serve)
         if parsed is not None:
-            start = (parsed - minutes - cut["rest"]) % (24 * 3600)
-            put_in = _fmt_clock(start)
+            # _parse_time_text reads HH:MM as minutes but HH:MM:SS as
+            # seconds — normalise to minutes of the day before doing
+            # clock arithmetic (mod 1440, not 86400)
+            if str(serve).strip().count(":") == 2:
+                parsed = parsed / 60
+            start = int(round((parsed - minutes - cut["rest"])
+                              % (24 * 60)))
+            put_in = f"{start // 60}:{start % 60:02d}"
     rows = [f"{cut['oven']} °C / {cut['fan']} °C fan", f"{core} °C",
             f"{cut['rest']} min", put_in]
     headline = f"{minutes // 60}h {minutes % 60:02d}m" if minutes >= 60 \
@@ -4560,7 +4609,35 @@ def scratchpad_results(text, constants=None):
                 continue
     results = []
     conv_re = _re.compile(
-        r"^(-?[\d.]+)\s*([a-zA-Z°µ/ ]+?)\s+(?:in|to|->)\s+([a-zA-Z°µ/ ]+)$")
+        r"^\(?\s*(-?[\d.]+)\s*\)?\s*([a-zA-Z°µ/ ]+?)\s+"
+        r"(?:in|to|->)\s+([a-zA-Z°µ/ ]+)$")
+
+    def try_convert(text):
+        """(value, display) for a "<number> <unit> in <unit>" line,
+        None when the line isn't shaped like a conversion at all."""
+        match = conv_re.match(text)
+        if not match:
+            return None
+        value = float(match.group(1))
+        src_raw = match.group(2).strip().lower()
+        tgt_raw = match.group(3).strip().lower()
+        source = aliases.get(src_raw)
+        target = aliases.get(tgt_raw)
+        # "kn" is knots — unless the other side is a force (the same
+        # rule converter.py's one-shot mode applies)
+        if src_raw == "kn" and target and target[0] == "Force":
+            source = ("Force", "kilonewtons")
+        if tgt_raw == "kn" and source and source[0] == "Force":
+            target = ("Force", "kilonewtons")
+        if source and target and source[0] == target[0]:
+            if source[0] == "Temperature":
+                result = convert_temperature(value, source[1],
+                                             target[1])
+            else:
+                result = convert(value, source[0], source[1],
+                                 target[1])
+            return result, f"{result:,.6g} {target[1]}"
+        raise ValueError("units don't match")
 
     def evaluate(expr):
         # substitute variables, longest names first so "d2" beats "d"
@@ -4572,21 +4649,17 @@ def scratchpad_results(text, constants=None):
             return out
 
         expr = expr.strip()
-        match = conv_re.match(expr)
-        if match:
-            value = float(match.group(1))
-            source = aliases.get(match.group(2).strip().lower())
-            target = aliases.get(match.group(3).strip().lower())
-            if source and target and source[0] == target[0]:
-                if source[0] == "Temperature":
-                    result = convert_temperature(value, source[1],
-                                                 target[1])
-                else:
-                    result = convert(value, source[0], source[1],
-                                     target[1])
-                return result, f"{result:,.6g} {target[1]}"
-            raise ValueError("units don't match")
-        subbed = substituted(expr).replace("^", "**")
+        hit = try_convert(expr)
+        if hit is not None:
+            return hit
+        subbed_expr = substituted(expr)
+        if subbed_expr != expr:
+            # a conversion can start from a variable too:
+            # "d = 12" then "d mm in m"
+            hit = try_convert(subbed_expr)
+            if hit is not None:
+                return hit
+        subbed = subbed_expr.replace("^", "**")
         if not _re.fullmatch(r"[\d\s.+\-*/%()eE]+", subbed):
             raise ValueError("can't parse")
         value = _scratch_eval_arith(subbed)
@@ -4977,6 +5050,11 @@ def _r2_lmtd(v, fmt):
         v["Overall U (W/m²·K)"], v["Area A (m²)"]
     ua = duty / lmtd if duty and duty > 0 else None
     area_req = ua * 1000 / u_val if ua and u_val and u_val > 0 else None
+    if ua is None and u_val and area and u_val > 0 and area > 0:
+        # no duty given, but U and the actual area are: the UA the
+        # exchanger provides, and its area is the "required" area
+        ua = u_val * area / 1000
+        area_req = area
     # effectiveness from the temperature changes alone: the energy
     # balance pins the capacity-rate ratio (the stream with the bigger
     # temperature swing is Cmin), and ε follows from its swing
@@ -4996,9 +5074,15 @@ def _r2_lmtd(v, fmt):
             else:
                 if 1 - eps * (1 + cr) > 0:
                     ntu = -math.log(1 - eps * (1 + cr)) / (1 + cr)
+    if area_req and area and duty:
+        area_text = f"{area_req:,.1f} m² required, {area:,.1f} m² given"
+    elif area_req:
+        area_text = f"{area_req:,.1f} m²"
+    else:
+        area_text = "— (add Q and U)"
     rows = [f"{dt1:,.1f} °C", f"{dt2:,.1f} °C",
             f"{ua:,.2f} kW/K" if ua else "— (add Q)",
-            f"{area_req:,.1f} m²" if area_req else "— (add Q and U)",
+            area_text,
             f"{eps * 100:.1f}%" if eps is not None else "—",
             f"{cr:.3f}" if cr is not None else "—",
             f"{ntu:.2f}" if ntu else "—"]
@@ -5150,7 +5234,7 @@ def _r2_klipper_shaper(v, fmt):
         pa = f"{start + height * factor:.4f}"
     else:
         pa = "— (add tower height)"
-    lower = shaper.lower().replace("_", "_")
+    lower = shaper.lower()
     rows = [f"{ax_accel:,} mm/s²", f"{ay_accel:,} mm/s²",
             f"{limiting} axis",
             pa,
@@ -5358,6 +5442,10 @@ def _r2_offer_chart(v):
         ee = v[f"{prefix} employee pension (%)"] or 0
         er = v[f"{prefix} employer pension (%)"] or 0
         bonus = v[f"{prefix} bonus (£/yr)"] or 0
+        # mirror _r2_offer_compare's bounds, or the bars draw for
+        # offers the compute rejected as impossible
+        if min(er, ee, bonus) < 0 or ee > 100 or er > 100:
+            return None
         net = _r2_offer_net(salary, ee, bonus, plan) / 12
         return net, net + salary * er / 100 / 12
 
@@ -5459,7 +5547,6 @@ MONEY_CALCULATORS["Journey Cost"] = {
 
 
 def _r2_bill_settler(v, fmt):
-    import math
     raw = v["Payments"] or ""
     step = float(v["Round transfers to"][1:])
     paid = {}
@@ -5550,10 +5637,14 @@ def _r2_weight_trajectory(v, fmt):
             ["Change", "Change %", "Current", "Start"]
     current = v["Current weight (kg)"]
     target = v["Target weight (kg)"]
-    if current is None or target is None or current <= target \
-            or target <= 0:
+    if current is None or target is None or target <= 0:
         return None
-    to_lose = current - target
+    # the projection needs weight still to lose; the adaptive check
+    # only needs the recorded loss, so reaching the target already
+    # must not reject it
+    if v["Mode"] != "Adaptive TDEE check" and current <= target:
+        return None
+    to_lose = max(current - target, 0)
     if v["Mode"] == "Adaptive TDEE check":
         intake = v["Recent intake (kcal/day)"]
         lost = v["Weight lost (kg)"]
@@ -5635,8 +5726,8 @@ BODY_CALCULATORS["Weight-Loss Trajectory"] = {
     "about": "Project the road from today's weight to target at a "
              "weekly rate — or work backwards from what you actually "
              "ate and lost to find your real-world TDEE. The third mode "
-             "is the old Weight Change tool: start weight vs current, "
-             "as kilos and percent.",
+             "just compares two weights: start vs current, as kilos "
+             "and percent.",
 }
 
 
@@ -5717,8 +5808,9 @@ FORMULAS.update({
                      "at rp = {Pressure ratio}",
     "Compressible Flow": "T0/T = 1 + (γ−1)/2 × M², γ = {Gamma}",
     "Heat Exchanger (LMTD & NTU)": "LMTD = (ΔT1 − ΔT2) ÷ ln(ΔT1/ΔT2)",
-    "Flue Gas & FGR": "CH₄ + 2(1+e)(O₂ + 3.76N₂) with {FGR ratio (%)}% "
-                      "of the flue gas recycled",
+    "Flue Gas & FGR": "CH₄ + 2(1+e)(O₂ + r·N₂) with {FGR ratio (%)}% "
+                      "of the flue gas recycled · r = (100 − "
+                      "{Air O₂ (%)}) ÷ {Air O₂ (%)}",
     "Journey Cost": "Litres = miles ÷ {Fuel economy (mpg)} mpg × 4.54609",
     "Club Treasurer Splitter": "Fee = (invoice − subsidy) × "
                                "(1 + buffer) ÷ effective players, "

@@ -250,7 +250,8 @@ def unit_aliases():
                 aliases[alias] = (category, unit)
     for alias, unit in [("c", "celsius"), ("f", "fahrenheit"),
                         ("k", "kelvin"), ("celsius", "celsius"),
-                        ("fahrenheit", "fahrenheit"), ("kelvin", "kelvin")]:
+                        ("fahrenheit", "fahrenheit"), ("kelvin", "kelvin"),
+                        ("°c", "celsius"), ("°f", "fahrenheit")]:
         aliases[alias] = ("Temperature", unit)
     aliases.update({
         "lbs": ("Mass", "pounds"), "lb": ("Mass", "pounds"),

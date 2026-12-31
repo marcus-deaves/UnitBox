@@ -236,22 +236,33 @@ def calc_command(argv):
             values[field["label"]] = field["default"]
         elif field["type"] == "date":
             from datetime import date
-            values[field["label"]] = date.today()
+            try:
+                values[field["label"]] = date.fromisoformat(
+                    str(field.get("default", "")))
+            except ValueError:
+                values[field["label"]] = date.today()
         elif field["type"] in ("text", "area"):
             values[field["label"]] = field.get("default", "")
         else:
-            values[field["label"]] = None
+            # number fields start from their declared default, like
+            # the GUI does — a bare `calc "Heat Exchanger…"` must
+            # compute on the defaults, not on blanks
+            try:
+                values[field["label"]] = float(field.get("default", ""))
+            except (TypeError, ValueError):
+                values[field["label"]] = None
     positional = []
     for arg in argv[1:]:
-        if "=" in arg and not arg.split("=", 1)[0].replace(".", "").isdigit():
-            key, raw = arg.split("=", 1)
+        # key=value only when the key really is one of this tool's
+        # field labels — a positional value that merely contains "="
+        # (Base64 padding, say) is data, not an assignment
+        match = None
+        if "=" in arg:
+            key = arg.split("=", 1)[0].strip().lower()
             match = next((f for f in fields
-                          if f["label"].lower() == key.strip().lower()),
-                         None)
-            if match is None:
-                print(f"No field called '{key}' on {name}.")
-                return 2
-            positional.append((match, raw))
+                          if f["label"].lower() == key), None)
+        if match is not None:
+            positional.append((match, arg.split("=", 1)[1]))
         else:
             positional.append((None, arg))
     queue = [f for f in fields]

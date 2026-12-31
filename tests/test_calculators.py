@@ -214,7 +214,7 @@ def test_capacitor_code():
 
 def test_esteps():
     out = C.WORKSHOP_CALCULATORS["E-Steps Calibration"]["compute"](
-        {"Current E-steps": 93.0, "Requested (mm)": 100.0,
+        {"Current E-steps / rotation_distance": 93.0, "Requested (mm)": 100.0,
          "Measured (mm)": 96.0}, FMT)
     assert out[0] == "96.9"
 
@@ -334,7 +334,7 @@ def test_zero_division_guards():
          "Second discount (%)": None, "Rate (%)": -100.0,
          "Direction": "Remove VAT (gross → net)"}, FMT) is None
     assert C.WORKSHOP_CALCULATORS["E-Steps Calibration"]["compute"](
-        {"Current E-steps": 93.0, "Requested (mm)": 0.0,
+        {"Current E-steps / rotation_distance": 93.0, "Requested (mm)": 0.0,
          "Measured (mm)": 95.0}, FMT) is None
     assert C.MONEY_CALCULATORS["Mortgage"]["compute"](
         {"Price (£)": 0.0, "Deposit (£)": -100.0,
@@ -737,7 +737,7 @@ def test_r2_esteps_klipper_rotation_distance():
     headline, _unit, rows, _note, names = _r2(
         _calc.WORKSHOP_CALCULATORS, "E-Steps Calibration", {
             "Firmware": "Klipper (rotation_distance)",
-            "Current E-steps": 32.0,
+            "Current E-steps / rotation_distance": 32.0,
             "Requested (mm)": 100.0, "Measured (mm)": 96.0,
             "Expected wall (mm)": None, "Measured wall (mm)": None})
     assert headline == "30.720"          # 32 x 96 / 100 (inverse of Marlin)
@@ -984,3 +984,158 @@ def test_migration_keeps_current_state_untouched():
                          "result": "24.7"}],
             "last_mode": "Body", "last_item": "BMI"}
     assert gui.migrate_state_keys(data) == data
+
+
+# --- audit #5 regression tests (code/layout/UI pass) -------------------------
+
+def test_roast_timer_put_in_wraps_past_midnight():
+    # serve 01:00, cook 88 min + 15 rest: in at 23:17 the night
+    # before — the pre-fix code mixed minutes with a seconds modulus
+    # and printed "23:59:17"
+    out = C.KITCHEN_CALCULATORS["Roast Timer"]["compute"](
+        {"Cut": "Whole chicken", "Weight (kg)": 1.5,
+         "Doneness": "Medium", "Serve at (HH:MM)": "01:00"}, FMT)
+    assert out[2][3] == "23:17"
+
+
+def test_discount_vat_remove_headline_is_the_net():
+    out = C.MONEY_CALCULATORS["Discount & VAT"]["compute"](
+        {"Price (£)": 120.0, "Discount (%)": None,
+         "Second discount (%)": None, "Rate (%)": 20.0,
+         "Direction": "Remove VAT (gross → net)"}, FMT)
+    assert out[0] == "£100.00" and out[1] == "net"
+    assert out[2] == ["£100.00", "£20.00", "£120.00"]
+
+
+def test_pace_finish_time_uses_hours():
+    out = C.SPORT_CALCULATORS["Pace"]["compute"](
+        {"Distance (km)": 10.0, "Time (minutes)": 60.0,
+         "Time (seconds)": 0.0}, FMT)
+    # 6:00/km held over a marathon is 4:13:10 — the pre-fix _mmss
+    # printed total minutes instead ("253:10")
+    idx = C.SPORT_CALCULATORS["Pace"]["rows"].index("Marathon")
+    assert out[2][idx] == "4:13:10"
+
+
+def test_compound_chart_mirrors_compute_guards():
+    chart = C.MONEY_CALCULATORS["Compound Interest"]["chart"]
+    base = {"Starting amount (£)": 1000.0, "Monthly contribution (£)": 0.0,
+            "Annual return (%)": 5.0, "Years": 5.0,
+            "Pie weights (%)": None}
+    bad = dict(base, **{"Inflation (%)": -100.0})
+    assert chart(bad) is None          # used to ZeroDivisionError
+    assert chart(dict(base, **{"Inflation (%)": 3.0})) is not None
+
+
+def test_mortgage_overpay_unpayable_returns_none():
+    # 150-year term at 0.1%: the 1200-month simulation cap used to
+    # report a truncated "100y 0m" term as if it were the answer
+    out = C.MONEY_CALCULATORS["Mortgage Overpayment"]["compute"](
+        {"Price (£)": 200000.0, "Deposit (£)": 20000.0,
+         "Annual rate (%)": 0.1, "Years": 150.0,
+         "Overpayment (£/month)": 0.0}, FMT)
+    assert out is None
+
+
+def test_negative_dimension_guards():
+    paint = C.WORKSHOP_CALCULATORS["Paint Calculator"]["compute"]
+    assert paint({"Room length (m)": -4.0, "Room width (m)": 3.0,
+                  "Ceiling height (m)": 2.4, "Coats": 2,
+                  "Coverage (m² per litre)": None}, FMT) is None
+    concrete = C.WORKSHOP_CALCULATORS["Concrete Calculator"]["compute"]
+    assert concrete({"Length (m)": -2.0, "Width (m)": 3.0,
+                     "Depth (cm)": 10.0}, FMT) is None
+    battery = C.WORKSHOP_CALCULATORS["Battery Runtime"]["compute"]
+    assert battery({"Capacity (mAh)": 5000.0, "Load (mA)": 1000.0,
+                    "Efficiency (%)": -50.0, "Voltage (V)": -3.7},
+                   FMT) is None
+    elo = C.SPORT_CALCULATORS["Elo Rating"]["compute"]
+    assert elo({"Your rating": 1500.0, "Opponent rating": 1e7,
+                "Result": "Win", "K factor": "20"}, FMT) is None
+
+
+def test_lmtd_area_input_is_used():
+    spec = C.WORKSHOP_CALCULATORS["Heat Exchanger (LMTD & NTU)"]
+    base = {"Flow arrangement": "Counter-flow", "Hot in (°C)": 600.0,
+            "Hot out (°C)": 200.0, "Cold in (°C)": 100.0,
+            "Cold out (°C)": 300.0, "Heat duty Q (kW)": None,
+            "Overall U (W/m²·K)": 500.0, "Area A (m²)": 100.0}
+    out = spec["compute"](base, FMT)
+    idx = spec["rows"].index("Required UA")
+    assert out[2][idx] == "50.00 kW/K"     # U x A, was "— (add Q)"
+    idx = spec["rows"].index("Required area")
+    assert out[2][idx] == "100.0 m²"
+
+
+def test_scratchpad_variable_degree_and_kilonewton_conversions():
+    lines = C.scratchpad_results("d = 12\nd mm in m")
+    assert lines[1] == "0.012 metres"
+    lines = C.scratchpad_results("100 °c in °f")
+    assert lines[0] == "212 fahrenheit"
+    lines = C.scratchpad_results("100 kn in n")
+    assert lines[0] == "100,000 newtons"
+    lines = C.scratchpad_results("20 knots in mph")
+    assert lines[0].startswith("23.0156")
+
+
+def test_migration_history_snapshots_are_remapped():
+    gui = _gui_module()
+    data = {"history": [
+        {"mode": "Money", "item": "VAT", "result": "£60.00",
+         "inputs": {"Amount (£)": "50", "Rate (%)": "20"}},
+        {"mode": "Workshop", "item": "Resistor Finder",
+         "result": "4.7 kΩ",
+         "inputs": {"Value": "4700", "Tolerance": "±5%"}},
+        {"mode": "Workshop", "item": "E-Steps Calibration",
+         "result": "96.9",
+         "inputs": {"Current E-steps": "93"}}]}
+    out = gui.migrate_state_keys(data)
+    vat, finder, esteps = out["history"]
+    assert vat["item"] == "Discount & VAT"
+    assert vat["inputs"] == {"Price (£)": "50", "Rate (%)": "20"}
+    assert finder["item"] == "Resistor Code"
+    assert finder["inputs"]["Direction"] == "Value → bands"
+    # a surviving tool's history snapshot gets its field rename too
+    assert esteps["inputs"] == {
+        "Current E-steps / rotation_distance": "93"}
+
+
+def test_migration_finder_marker_cannot_hijack_resistor_code():
+    gui = _gui_module()
+    data = {"inputs": {
+        "Workshop:Resistor Code": {"Band 1": "Yellow",
+                                   "Band 2": "Violet"},
+        "Workshop:Resistor Finder": {"Value": "4700"}}}
+    out = gui.migrate_state_keys(data)
+    code = out["inputs"]["Workshop:Resistor Code"]
+    assert "Direction" not in code
+    assert code["Band 1"] == "Yellow"
+
+
+def test_migration_esteps_snapshot_rename():
+    gui = _gui_module()
+    data = {"inputs": {"Workshop:E-Steps Calibration":
+                       {"Current E-steps": "93",
+                        "Requested (mm)": "100"}}}
+    out = gui.migrate_state_keys(data)
+    snap = out["inputs"]["Workshop:E-Steps Calibration"]
+    assert snap == {"Current E-steps / rotation_distance": "93",
+                    "Requested (mm)": "100"}
+
+
+def test_cli_calc_uses_declared_defaults():
+    import converter
+    # every numeric field of the heat exchanger has a default, so a
+    # bare call must compute (rc 0), not report "no result" (rc 2)
+    assert converter.calc_command(
+        ["Heat Exchanger (LMTD & NTU)"]) == 0
+
+
+def test_cli_calc_base64_positional_is_not_a_field(capsys):
+    import converter
+    # "SGVsbG8=" contains "=" but names no field: it is the value,
+    # not an assignment (the pre-fix CLI rejected it with
+    # "No field called 'SGVsbG8'")
+    assert converter.calc_command(
+        ["Base64 / URL Codec", "Base64 decode", "SGVsbG8="]) == 0
+    assert "Hello" in capsys.readouterr().out

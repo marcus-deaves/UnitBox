@@ -141,17 +141,8 @@ CURRENCY_ITEM = "Currency Converter"
 MODE_ITEMS = {"Engineering": CATEGORIES}
 MODE_ITEMS.update({mode: list(book) for mode, book in MODE_BOOKS.items()})
 MODE_ITEMS["Money"] = [CURRENCY_ITEM] + MODE_ITEMS["Money"]
-MODE_FOOTERS = {
-    "Engineering": None,  # built from the unit tables
-    "Body": f"{len(BODY_CALCULATORS)} health & fitness calculators",
-    "Money": f"{len(MONEY_CALCULATORS) + 1} finance calculators",
-    "Date": f"{len(DATE_CALCULATORS)} date & time calculators",
-    "Sport": f"{len(SPORT_CALCULATORS)} sport calculators",
-    "Kitchen": f"{len(KITCHEN_CALCULATORS)} kitchen calculators",
-    "Maths": f"{len(MATHS_CALCULATORS)} maths calculators",
-    "Workshop": f"{len(WORKSHOP_CALCULATORS)} bench calculators",
-    "Dev": f"{len(DEV_CALCULATORS)} developer tools",
-}
+# (MODE_FOOTERS is defined after the custom-tools loader below, so
+# its counts include any user-defined tools)
 
 FIELD_PLACEHOLDERS = {
     "Colour": "#0A84FF or rgb(10, 132, 255)",
@@ -163,6 +154,11 @@ FIELD_PLACEHOLDERS = {
     "From pan size": "e.g. 20, or 20x30",
     "To pan size": "e.g. 25, or 25x35",
     "Serve at (HH:MM)": "HH:MM",
+    "Resistances (Ω)": "e.g. 100, 220, 470",
+    "Pie weights (%)": "e.g. 60, 25, 15",
+    "Data pairs (x, y)": "one pair per line: 1, 2",
+    "Target time": "MM:SS or HH:MM:SS",
+    "Payments": "one per line: Alex: 42.50",
 }
 
 MODE_FOOTER_SUB = {
@@ -172,7 +168,7 @@ MODE_FOOTER_SUB = {
     "Sport": "Standard coaching formulas",
     "Kitchen": "Cup weights from standard density tables",
     "Maths": "Exact fractions where they matter",
-    "Workshop": "Standard electrical & bench formulas",
+    "Workshop": "Thermo, printing, mechanics & electrical formulas",
     "Dev": "Runs locally — nothing leaves the machine",
 }
 
@@ -187,11 +183,13 @@ MODE_GROUPS = {
     "Engineering": [
         ("Everyday", ["Length", "Mass", "Temperature", "Area", "Volume",
                       "Speed", "Time", "Angle"]),
-        ("Engineering", ["Pressure", "Force", "Torque", "Power",
-                         "Energy", "Frequency"]),
+        ("Force & Power", ["Pressure", "Force", "Torque", "Power",
+                           "Energy", "Frequency"]),
         ("Flow & Data", ["Density", "Flow Rate", "Data Storage",
                          "Data Transfer Rate"]),
-        ("Pairs", [PAIR_CATEGORY]),
+        # the pair converter sits unheaded at the end (via _row_plan's
+        # ungrouped append) — a heading for one item is just clutter,
+        # and a group named after the mode itself only confused
     ],
     "Body": [
         ("Body & Weight", ["BMI", "Body Fat", "Ideal Weight",
@@ -278,6 +276,27 @@ THEMES = {
     "Dev": ("#64d2ff", "#3aa7d6"),           # system sky blue
 }
 
+# Darker variants for the light theme: the dark-theme accents sit
+# at 1.7–2.6:1 against white panels — too faint wherever the accent
+# is drawn on the panel itself (chart lines especially). These are
+# the same hues taken down to shades that hold up on white.
+LIGHT_THEMES = {
+    "Engineering": ("#0060df", "#004fc4"),
+    "Body": ("#1f9d43", "#177a35"),
+    "Money": ("#cc7a00", "#a36200"),
+    "Date": ("#d92c20", "#b02318"),
+    "Sport": ("#9d2ee0", "#7f27bd"),
+    "Kitchen": ("#d92050", "#b01a44"),
+    "Maths": ("#1f8a9e", "#176b7d"),
+    "Workshop": ("#46449e", "#37357f"),
+    "Dev": ("#1a759e", "#145a7c"),
+}
+
+
+def mode_accents(mode, theme):
+    """(accent, pressed accent) for a mode in the resolved theme."""
+    return (LIGHT_THEMES if theme == "light" else THEMES)[mode]
+
 def on_accent(colour):
     """Readable text colour on a mode accent, by WCAG relative
     luminance: dark text wherever it beats white on contrast (the old
@@ -297,11 +316,18 @@ FALLBACK_STATE_PATH = Path.home() / ".converter" / "converter_state.json"
 
 # user-defined tools from custom_tools.json, kept beside the state
 # file: merged into the books (and the item lists rebuilt) so they get
-# pins, history, presets and chaining like any built-in tool
+# pins, history, presets and chaining like any built-in tool. Look
+# beside the fallback state too — on a read-only install the state
+# lives there, and the tools file belongs with it.
 try:
     from calculators import load_custom_tools as _load_custom_tools
-    for _mode, _tools in _load_custom_tools(
-            STATE_PATH.with_name("custom_tools.json")).items():
+    _custom_path = STATE_PATH.with_name("custom_tools.json")
+    if not _custom_path.exists():
+        _fallback_custom = FALLBACK_STATE_PATH.with_name(
+            "custom_tools.json")
+        if _fallback_custom.exists():
+            _custom_path = _fallback_custom
+    for _mode, _tools in _load_custom_tools(_custom_path).items():
         if _mode in MODE_BOOKS:
             MODE_BOOKS[_mode].update(_tools)
     MODE_ITEMS.update({mode: list(book)
@@ -309,6 +335,18 @@ try:
     MODE_ITEMS["Money"] = [CURRENCY_ITEM] + MODE_ITEMS["Money"]
 except Exception:
     pass
+
+MODE_FOOTERS = {
+    "Engineering": None,  # built from the unit tables
+    "Body": f"{len(BODY_CALCULATORS)} health & fitness calculators",
+    "Money": f"{len(MONEY_CALCULATORS) + 1} finance calculators",
+    "Date": f"{len(DATE_CALCULATORS)} date & time calculators",
+    "Sport": f"{len(SPORT_CALCULATORS)} sport calculators",
+    "Kitchen": f"{len(KITCHEN_CALCULATORS)} kitchen calculators",
+    "Maths": f"{len(MATHS_CALCULATORS)} maths calculators",
+    "Workshop": f"{len(WORKSHOP_CALCULATORS)} bench calculators",
+    "Dev": f"{len(DEV_CALCULATORS)} developer tools",
+}
 
 
 class _FormulaDict(dict):
@@ -344,7 +382,9 @@ STATE_KEY_REMAPS = {
 STATE_KEY_DROPS = {"Sport:Steps", "Workshop:Board Feet",
                    "Workshop:Square Footage", "Dev:Generator"}
 
-# field labels that changed name inside a merged tool's snapshot
+# field labels that changed name inside a tool's snapshot — mostly
+# merged tools, plus E-Steps, whose first box was relabelled when it
+# gained the Klipper direction (the tool itself survived)
 _SNAPSHOT_RENAMES = {
     "Money:VAT": {"Amount (£)": "Price (£)"},
     "Money:CAGR": {"Start value (£)": "Amount invested (£)",
@@ -352,6 +392,8 @@ _SNAPSHOT_RENAMES = {
                    "Years": "Years held (optional)"},
     "Workshop:Filament Length & Spool": {"Weight (g)":
                                          "Filament used (g)"},
+    "Workshop:E-Steps Calibration": {
+        "Current E-steps": "Current E-steps / rotation_distance"},
 }
 
 # mode/direction markers so a restored snapshot opens the merged
@@ -378,9 +420,14 @@ def _remap_snapshot(old_key, snapshot):
 
 def _migrate_inputs(inputs):
     out = {}
+    surviving = {key for key in inputs
+                 if key not in STATE_KEY_REMAPS
+                 and key not in STATE_KEY_DROPS}
     # surviving tools' own snapshots first (highest priority)
     for key, snap in inputs.items():
-        if key not in STATE_KEY_REMAPS and key not in STATE_KEY_DROPS:
+        if key in surviving:
+            if key in _SNAPSHOT_RENAMES:
+                snap = _remap_snapshot(key, snap)
             out[key] = snap
     # then the remapped sources, field by field, in table order
     for old_key, new_key in STATE_KEY_REMAPS.items():
@@ -390,6 +437,14 @@ def _migrate_inputs(inputs):
         if not isinstance(snap, dict):
             out.setdefault(new_key, snap)
             continue
+        if new_key in surviving:
+            # the surviving tool's own snapshot is in charge: a
+            # merged-in source's mode/direction marker must not
+            # hijack it (a Resistor Finder snapshot used to flip a
+            # bands-first Resistor Code snapshot to Value → bands,
+            # a direction the user never chose for that tool)
+            for label in _SNAPSHOT_MARKERS.get(old_key, {}):
+                snap.pop(label, None)
         merged = dict(out.get(new_key) or {})
         for label, value in snap.items():
             merged.setdefault(label, value)
@@ -441,6 +496,13 @@ def migrate_state_keys(data):
             if new:
                 mode, _, item = new.partition(":")
                 entry = {**entry, "mode": mode, "item": item}
+            if (new or key in _SNAPSHOT_RENAMES) and \
+                    isinstance(entry.get("inputs"), dict):
+                # the snapshot inside a history entry needs the same
+                # field renames and markers as a preset's — without
+                # them, restoring the entry drops renamed fields
+                entry = {**entry, "inputs": _remap_snapshot(
+                    key, entry["inputs"])}
             history.append(entry)
         data["history"] = history
     if isinstance(data.get("presets"), dict):
@@ -455,9 +517,10 @@ def migrate_state_keys(data):
             if new:
                 mode, _, item = new.partition(":")
                 preset = {**preset, "mode": mode, "item": item}
-                if isinstance(preset.get("inputs"), dict):
-                    preset["inputs"] = _remap_snapshot(
-                        key, preset["inputs"])
+            if (new or key in _SNAPSHOT_RENAMES) and \
+                    isinstance(preset.get("inputs"), dict):
+                preset = {**preset, "inputs": _remap_snapshot(
+                    key, preset["inputs"])}
             presets[name] = preset
         data["presets"] = presets
     last_key = f"{data.get('last_mode')}:{data.get('last_item')}"
@@ -537,13 +600,20 @@ class ConverterApp(ctk.CTk):
             match = re.fullmatch(r"(\d+)x(\d+)([+-]\d+)([+-]\d+)",
                                  saved_geometry)
             if match:
-                width, x, y = int(match.group(1)), int(match.group(3)), \
-                    int(match.group(4))
+                width, height = int(match.group(1)), \
+                    int(match.group(2))
+                x, y = int(match.group(3)), int(match.group(4))
                 # only restore if the saved position is on a current
-                # screen (monitors come and go)
-                if -50 < x < self.winfo_screenwidth() - 100 and \
-                        -10 < y < self.winfo_screenheight() - 60 and \
-                        900 <= width <= 4000:
+                # screen (monitors come and go) — measured against
+                # the virtual desktop, so a monitor left of or above
+                # the primary (negative coordinates) still counts
+                vx, vy = self.winfo_vrootx(), self.winfo_vrooty()
+                vw = self.winfo_vrootwidth()
+                vh = self.winfo_vrootheight()
+                if vx - 50 < x < vx + vw - 100 and \
+                        vy - 50 < y < vy + vh - 60 and \
+                        900 <= width <= 4000 and \
+                        600 <= height <= 4000:
                     self.geometry(saved_geometry)
             if self._state.get("zoomed"):
                 try:
@@ -597,12 +667,17 @@ class ConverterApp(ctk.CTk):
             if saved_mode == "Engineering":
                 self.category = saved_item
         startup = self._state.get("startup_mode")
-        if startup in MODES:
+        if startup in MODES and startup != self.mode:
+            # a fixed startup mode only changes the mode — when it
+            # names the mode the user was already in, their last
+            # tool within it survives (the Settings cycle's "Last
+            # used" choice stores nothing here at all)
             self.mode = startup
             self.selection = MODE_ITEMS[startup][0]
             if startup == "Engineering":
                 self.category = self.selection
-        self.accent, self.accent_press = THEMES[self.mode]
+        self.accent, self.accent_press = mode_accents(
+            self.mode, self._resolved_theme())
         self.places = self._state.get("places", 4)
         self.fmt_mode = self._state.get("fmt_mode", "fixed")
         self.entries = []
@@ -1033,7 +1108,8 @@ class ConverterApp(ctk.CTk):
     def _paint_mode_pills(self):
         for mode_name, pill in self.mode_pills.items():
             if mode_name == self.mode:
-                accent, press = THEMES[mode_name]
+                accent, press = mode_accents(
+                    mode_name, self._resolved_theme())
                 pill.configure(fg_color=accent, hover_color=press,
                                text_color=on_accent(accent))
             else:
@@ -1557,7 +1633,8 @@ class ConverterApp(ctk.CTk):
     def switch_mode(self):
         self._flush_persist()
         self.mode = self.mode_var.get()
-        self.accent, self.accent_press = THEMES[self.mode]
+        self.accent, self.accent_press = mode_accents(
+            self.mode, self._resolved_theme())
         self.selection = MODE_ITEMS[self.mode][0]
         if self.mode == "Engineering":
             self.category = self.selection
@@ -2768,6 +2845,8 @@ class ConverterApp(ctk.CTk):
             return  # palette unchanged (e.g. System already matches)
         self._persist_now()
         self._set_palette(resolved)
+        self.accent, self.accent_press = mode_accents(self.mode,
+                                                      resolved)
         for child in self.winfo_children():
             child.destroy()
         self._table_visible = False

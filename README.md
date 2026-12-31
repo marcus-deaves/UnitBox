@@ -99,11 +99,11 @@ fit, R², predictions and a scatter chart).
 **Workshop** — Ohm's law (any two of V/I/R/P), voltage divider, LED
 resistor, resistors in series/parallel, electricity cost, filament &
 spool for 3D prints (print cost and length plus spool contents in
-one), resistor colour codes (bands→value and value→bands in one tool,
+one, across seven filament materials), resistor colour codes
+(bands→value and value→bands in one tool,
 with a drawn resistor), paint calculator,
 concrete calculator, battery runtime, wire gauge (AWG), 3D print job
-cost (now with failure-rate and printer depreciation costs, and seven
-filament materials), fuel economy, E-steps calibration (Marlin E-steps
+cost (now with failure-rate and printer depreciation costs), fuel economy, E-steps calibration (Marlin E-steps
 or Klipper rotation_distance, plus a wall-thickness flow check),
 RC filter cutoff, capacitor
 code reader, 555 timer, tile & flooring estimator, ISO
