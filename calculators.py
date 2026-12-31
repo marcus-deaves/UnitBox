@@ -333,8 +333,28 @@ def _compound(v, fmt):
         real = money(balance / (1 + inflation / 100) ** years)
         note = ("Monthly compounding, contributions at month end · "
                 "real balance is in today's money")
+    # ISA pie slices: an optional "60, 25, 15" splits the monthly
+    # contribution and the end balance across holdings, weights
+    # normalised — every slice is assumed to earn the same return
+    pie_raw = v.get("Pie weights (%)")
+    monthly_split = end_split = "—"
+    if isinstance(pie_raw, str) and pie_raw.strip():
+        try:
+            weights = [float(p) for p in
+                       pie_raw.replace(";", ",").split(",") if p.strip()]
+        except ValueError:
+            weights = []
+        if weights and all(w > 0 for w in weights):
+            total_w = sum(weights)
+            end_split = " · ".join(
+                f"{w / total_w * 100:g}%: {money(balance * w / total_w)}"
+                for w in weights)
+            monthly_split = " · ".join(
+                f"{w / total_w * 100:g}%: {money(monthly * w / total_w)}"
+                for w in weights) if monthly > 0 else \
+                "— (no monthly contribution)"
     rows = [money(balance), money(contributed), money(balance - contributed),
-            money(no_contrib), real]
+            money(no_contrib), real, monthly_split, end_split]
     return money(balance), "", rows, note
 
 
@@ -410,13 +430,22 @@ def _tip(v, fmt):
 
 
 def _discount_vat(v, fmt):
-    price, discount = v["Price (£)"], v["Discount (%)"] or 0
-    if price <= 0:
+    price = v["Price (£)"]
+    discount = v["Discount (%)"] or 0
+    second = v.get("Second discount (%)") or 0
+    if price <= 0 or not (0 <= discount <= 100) \
+            or not (0 <= second <= 100):
         return None
-    final = price * (1 - discount / 100)
-    rows = [money(final), money(price - final), money(final * 1.2),
+    after_first = price * (1 - discount / 100)
+    final = after_first * (1 - second / 100)
+    effective = (1 - final / price) * 100
+    rows = [money(after_first), money(final), f"{effective:.1f}%",
+            money(price - final), money(final * 1.2),
             money(final / 1.2), money(final - final / 1.2)]
-    return money(final), "", rows, "VAT rows at the UK 20% rate, on the discounted price"
+    return money(final), "", rows, \
+        "Discounts stack in sequence (a 20% promo then 15% staff is " \
+        "32% off, not 35%); VAT rows at the UK 20% rate, on the " \
+        "final price"
 
 
 def _loan(v, fmt):
@@ -475,9 +504,12 @@ MONEY_CALCULATORS = {
     "Compound Interest": {
         "fields": [num("Starting amount (£)"), num("Monthly contribution (£)", optional=True),
                    num("Annual return (%)"), num("Years"),
-                   num("Inflation (%)", optional=True)],
+                   num("Inflation (%)", optional=True),
+                   {"label": "Pie weights (%)", "type": "text",
+                    "default": "", "optional": True}],
         "rows": ["Final balance", "You put in", "Interest earned", "No contributions",
-                 "Real balance (today's £)"],
+                 "Real balance (today's £)", "Monthly split (pie)",
+                 "Projected end split (pie)"],
         "compute": _compound,
     },
     "Savings Goal": {
@@ -507,9 +539,11 @@ MONEY_CALCULATORS = {
         "compute": _tip,
     },
     "Discount & VAT": {
-        "fields": [num("Price (£)"), num("Discount (%)", optional=True)],
-        "rows": ["After discount", "You save", "Incl. 20% VAT", "Excl. VAT",
-                 "VAT amount"],
+        "fields": [num("Price (£)"), num("Discount (%)", optional=True),
+                   num("Second discount (%)", optional=True)],
+        "rows": ["After 1st discount", "After 2nd discount",
+                 "Combined discount", "You save", "Incl. 20% VAT",
+                 "Excl. VAT", "VAT amount"],
         "compute": _discount_vat,
     },
     "Loan Payment": {
@@ -2221,14 +2255,45 @@ def _race_splits(v, fmt):
     distance = v["Custom distance (km)"] or distances[v["Distance"]]
     if distance <= 0:
         return None
+    neg = v.get("Negative split (%)") or 0
+    if neg < 0 or neg >= 100:
+        return None
     pace_km = seconds / distance
-    rows = [_fmt_clock(pace_km), _fmt_clock(pace_km * 1.609344)]
+    if not neg:
+        rows = [_fmt_clock(pace_km), _fmt_clock(pace_km * 1.609344)]
+        for mark in (5, 10, 15, 20, 25, 30, 35, 40):
+            rows.append(_fmt_clock(pace_km * mark)
+                        if mark < distance else "—")
+        rows.append(_fmt_clock(seconds / 2))
+        rows.append(_fmt_clock(seconds))
+        return (_fmt_clock(seconds), f"for {distance:g} km", rows,
+                "Even splits — the steady way to run it.")
+    # two-pace model: first-half pace p1, second-half p2 = p1(1 − s),
+    # solved so the halves still sum to the target time
+    p1 = 2 * seconds / (distance * (2 - neg / 100))
+    p2 = p1 * (1 - neg / 100)
+    half = distance / 2
+
+    def cum(km):
+        return p1 * km if km <= half else p1 * half + p2 * (km - half)
+
+    note = (f"Negative split: the second half runs {neg:g}% faster "
+            "than the first — start controlled, wind it up. Assumes a "
+            "flat course.")
+    if distance == 5.0:
+        names = ["1st-half pace /km", "2nd-half pace /km", "1 km",
+                 "2 km", "3 km", "4 km", "5 km", "Halfway", "Finish"]
+        rows = [_fmt_clock(p1), _fmt_clock(p2)] + \
+            [_fmt_clock(cum(k)) for k in (1, 2, 3, 4, 5)] + \
+            [_fmt_clock(cum(half)), _fmt_clock(seconds)]
+        return (_fmt_clock(seconds), "for 5 km", rows, note, names)
+    rows = [f"{_fmt_clock(p1)} / {_fmt_clock(p2)}",
+            _fmt_clock(pace_km * 1.609344)]
     for mark in (5, 10, 15, 20, 25, 30, 35, 40):
-        rows.append(_fmt_clock(pace_km * mark) if mark < distance else "—")
-    rows.append(_fmt_clock(seconds / 2))
+        rows.append(_fmt_clock(cum(mark)) if mark < distance else "—")
+    rows.append(_fmt_clock(cum(half)))
     rows.append(_fmt_clock(seconds))
-    return (_fmt_clock(seconds), f"for {distance:g} km", rows,
-            "Even splits — the steady way to run it.")
+    return (_fmt_clock(seconds), f"for {distance:g} km", rows, note)
 
 
 def _fantasy_points(v, fmt):
@@ -2242,25 +2307,32 @@ def _fantasy_points(v, fmt):
     rushing = val("Rushing yards") * 0.1 + val("Rushing TDs") * 6
     receiving = val("Receiving yards") * 0.1 + val("Receiving TDs") * 6 \
         + val("Receptions") * reception_pts
+    # standard kicker scoring: 3 / 4 / 5 by field-goal distance,
+    # 1 per PAT, −1 per missed kick of either kind
+    kicking = val("FG 0–39") * 3 + val("FG 40–49") * 4 \
+        + val("FG 50+") * 5 + val("PAT made") - val("Kicks missed")
     turnovers = -val("Fumbles lost") * 2
-    total = passing + rushing + receiving + turnovers
+    total = passing + rushing + receiving + kicking + turnovers
     return (f"{total:.1f}", "fantasy points",
             [f"{passing:.1f}", f"{rushing:.1f}", f"{receiving:.1f}",
-             f"{turnovers:.1f}", f"{total:.1f}"],
-            f"{scoring} scoring: 25 pass yds = 1 pt, INTs and fumbles −2.")
+             f"{kicking:.1f}", f"{turnovers:.1f}", f"{total:.1f}"],
+            f"{scoring} scoring: 25 pass yds = 1 pt, INTs and fumbles "
+            "−2; kickers 3/4/5 per FG by distance, PAT 1, misses −1.")
 
 
 SPORT_CALCULATORS["Race Splits"] = {
     "fields": [choice("Distance", ["5K", "10K", "Half marathon", "Marathon"],
                       "10K"),
                text("Target time", "52:12"),
-               num("Custom distance (km)", optional=True)],
+               num("Custom distance (km)", optional=True),
+               num("Negative split (%)", optional=True)],
     "rows": ["Pace per km", "Pace per mile", "5 km", "10 km", "15 km",
              "20 km", "25 km", "30 km", "35 km", "40 km", "Halfway",
              "Finish"],
     "compute": _race_splits,
-    "about": "Even-split times for a target finish — what the clock "
-             "should say at each marker.",
+    "about": "Split times for a target finish — what the clock "
+             "should say at each marker. Add a negative-split % to "
+             "plan a faster second half (5K gets per-km splits).",
 }
 SPORT_CALCULATORS["Fantasy Points"] = {
     "fields": [choice("Scoring", ["Standard", "Half PPR", "PPR"], "PPR"),
@@ -2272,11 +2344,17 @@ SPORT_CALCULATORS["Fantasy Points"] = {
                num("Receptions", optional=True),
                num("Receiving yards", optional=True),
                num("Receiving TDs", optional=True),
-               num("Fumbles lost", optional=True)],
-    "rows": ["Passing", "Rushing", "Receiving", "Turnovers", "Total"],
+               num("Fumbles lost", optional=True),
+               num("FG 0–39", optional=True),
+               num("FG 40–49", optional=True),
+               num("FG 50+", optional=True),
+               num("PAT made", optional=True),
+               num("Kicks missed", optional=True)],
+    "rows": ["Passing", "Rushing", "Receiving", "Kicking", "Turnovers",
+             "Total"],
     "compute": _fantasy_points,
     "about": "NFL fantasy points for a stat line, in Standard, Half "
-             "PPR or full PPR scoring.",
+             "PPR or full PPR scoring — kickers included.",
 }
 
 
@@ -3519,17 +3597,36 @@ def _esteps(v, fmt):
     current, requested, measured = v["Current E-steps"], \
         v["Requested (mm)"], v["Measured (mm)"]
     if None in (current, requested, measured) or measured <= 0 \
-            or requested <= 0:
+            or requested <= 0 or current <= 0:
         return None
-    new_steps = current * requested / measured
     error = (measured - requested) / requested * 100
-    rows = [f"{new_steps:.1f}", f"{error:+.1f}%",
-            "Over-extruding" if error > 0 else
-            "Under-extruding" if error < 0 else "Spot on",
-            f"{current:g}"]
+    direction = "Over-extruding" if error > 0 else \
+        "Under-extruding" if error < 0 else "Spot on"
+    # optional wall-thickness flow check rides along in both modes
+    wall_e, wall_m = v.get("Expected wall (mm)"), \
+        v.get("Measured wall (mm)")
+    flow = f"{wall_e / wall_m * 100:.1f}%" \
+        if wall_e and wall_m and wall_e > 0 and wall_m > 0 else "—"
+    if (v.get("Firmware") or "Marlin (E-steps)").startswith("Klipper"):
+        # Klipper's rotation_distance runs the other way up: a longer
+        # measured extrusion means the distance per step must GROW
+        new_rd = current * measured / requested
+        rows = [f"{new_rd:.3f}", f"{error:+.1f}%", direction,
+                f"{current:g}", flow]
+        names = ["New rotation distance", "Error", "Direction", "Was",
+                 "New flow multiplier"]
+        return f"{new_rd:.3f}", "rotation_distance", rows, \
+            "Klipper: new rotation_distance = current × measured ÷ " \
+            "requested — the inverse of the Marlin ratio. Enter your " \
+            "current rotation_distance in the first box", names
+    new_steps = current * requested / measured
+    rows = [f"{new_steps:.1f}", f"{error:+.1f}%", direction,
+            f"{current:g}", flow]
+    names = ["New E-steps", "Error", "Direction", "Was",
+             "New flow multiplier"]
     return f"{new_steps:.1f}", "steps/mm", rows, \
         "New steps = current × requested ÷ measured — re-run the test " \
-        "after changing it"
+        "after changing it", names
 
 
 def _rc_cutoff(v, fmt):
@@ -3620,12 +3717,19 @@ def _board_feet(v, fmt):
 
 
 WORKSHOP_CALCULATORS["E-Steps Calibration"] = {
-    "fields": [num("Current E-steps"), num("Requested (mm)"),
-               num("Measured (mm)")],
-    "rows": ["New E-steps", "Error", "Direction", "Was"],
+    "fields": [choice("Firmware", ["Marlin (E-steps)",
+                                   "Klipper (rotation_distance)"]),
+               num("Current E-steps"), num("Requested (mm)"),
+               num("Measured (mm)"),
+               num("Expected wall (mm)", optional=True),
+               num("Measured wall (mm)", optional=True)],
+    "rows": ["New E-steps", "Error", "Direction", "Was",
+             "New flow multiplier"],
     "compute": _esteps,
     "about": "Mark 120 mm, extrude 100, measure what's left — this "
-             "turns the measurement into your new E-steps value.",
+             "turns the measurement into your new E-steps value, or "
+             "your Klipper rotation_distance (the ratio inverts). Add "
+             "wall measurements for a flow-multiplier check too.",
 }
 WORKSHOP_CALCULATORS["RC Filter Cutoff"] = {
     "fields": [num("Resistance (Ω)"), num("Capacitance (µF)")],
@@ -3700,11 +3804,30 @@ def _air_fryer(v, fmt):
         return None
     af_temp = max(120, temp - 20)
     af_time = minutes * 0.8
+    # extra items convert the same way; each starts late enough that
+    # everything lands at the same minute
+    extras = [v.get("Item 2 oven time (min)"), v.get("Item 3 oven time (min)")]
+    converted = [m * 0.8 for m in extras if m and m > 0]
+    longest = max([af_time] + converted)
+
+    def item_row(mins):
+        if not mins or mins <= 0:
+            return "—"
+        own = mins * 0.8
+        offset = longest - own
+        if offset < 0.5:
+            return f"{own:.0f} min · starts with item 1"
+        return f"{own:.0f} min · start at +{offset:.0f} min"
+
     rows = [f"{af_temp:.0f} °C", f"{af_time:.0f} min",
-            f"{(temp * 9 / 5 + 32):.0f} °F"]
-    return f"{af_temp:.0f} °C · {af_time:.0f} min", "", rows, \
-        "The usual rule: 20 °C cooler and about 20% less time than " \
-        "a fan oven — check early the first time"
+            f"{(temp * 9 / 5 + 32):.0f} °F",
+            item_row(extras[0]), item_row(extras[1])]
+    note = "The usual rule: 20 °C cooler and about 20% less time than " \
+           "a fan oven — check early the first time"
+    if converted:
+        note += ". A crowded basket slows the air down — add 2–4 " \
+                "minutes if everything is in together"
+    return f"{af_temp:.0f} °C · {af_time:.0f} min", "", rows, note
 
 
 KITCHEN_CALCULATORS["Baker's Percentages"] = {
@@ -3717,12 +3840,16 @@ KITCHEN_CALCULATORS["Baker's Percentages"] = {
              "as a percentage of the flour. Salt defaults to 2%.",
 }
 KITCHEN_CALCULATORS["Air Fryer Converter"] = {
-    "fields": [num("Oven temperature (°C)"), num("Oven time (minutes)")],
+    "fields": [num("Oven temperature (°C)"), num("Oven time (minutes)"),
+               num("Item 2 oven time (min)", optional=True),
+               num("Item 3 oven time (min)", optional=True)],
     "rows": ["Air fryer temperature", "Air fryer time",
-             "Oven temp in °F"],
+             "Oven temp in °F", "Item 2", "Item 3"],
     "compute": _air_fryer,
     "about": "Conventional oven instructions translated for an air "
-             "fryer: cooler and quicker, because the fan is closer.",
+             "fryer: cooler and quicker, because the fan is closer. "
+             "Add items 2 and 3 and their start times stagger so "
+             "everything finishes together.",
 }
 
 # --- Money ---
@@ -4534,15 +4661,27 @@ def _scratch_eval_arith(text):
     return walk(_ast.parse(text, mode="eval"))
 
 
-def scratchpad_results(text):
+def scratchpad_results(text, constants=None):
     """Evaluate scratchpad text; returns one result string per line
-    ('' for blank/comment lines, '⚠ …' for lines that don't parse)."""
+    ('' for blank/comment lines, '⚠ …' for lines that don't parse).
+    `constants` is an optional {name: float} map (the GUI's My
+    Constants) seeded into the variable environment."""
     import math as _math
     import re as _re
     from conversion_functions import convert, convert_temperature, \
         unit_aliases
     aliases = unit_aliases()
     env = {"pi": _math.pi, "e": _math.e}
+    if constants:
+        for name, value in constants.items():
+            # pi and e keep their mathematical meaning; anything that
+            # isn't a clean identifier or a number is skipped
+            if name in env or not _re.fullmatch(r"[A-Za-z_]\w*", name):
+                continue
+            try:
+                env[name] = float(value)
+            except (TypeError, ValueError):
+                continue
     results = []
     conv_re = _re.compile(
         r"^(-?[\d.]+)\s*([a-zA-Z°µ/ ]+?)\s+(?:in|to|->)\s+([a-zA-Z°µ/ ]+)$")
@@ -4743,3 +4882,950 @@ def load_custom_tools(path):
         except Exception:
             continue
     return books
+
+
+# ===========================================================================
+# Round 2 additions (tailored feature set) — appended as one block so the
+# merge into the main tree is a single hunk per book. New compute functions
+# are prefixed _r2_ where the plain name might collide with round 1 work.
+# ===========================================================================
+
+# --- Workshop: thermofluids (gas turbine / CCGT dissertation support) ------
+
+def _r2_brayton(v, fmt):
+    t1, p1 = v["Inlet temperature T1 (K)"], v["Inlet pressure P1 (bar)"]
+    rp, t3 = v["Pressure ratio"], v["Turbine inlet T3 (K)"]
+    ec = v["Compressor efficiency (%)"]
+    et = v["Turbine efficiency (%)"]
+    gamma, cp = v["Gamma"], v["cp (kJ/kg·K)"]
+    mdot = v["Mass flow (kg/s)"]
+    if None in (t1, p1, rp, t3, ec, et, gamma, cp):
+        return None
+    if t1 <= 0 or p1 <= 0 or rp <= 1 or t3 <= t1 or gamma <= 1 or cp <= 0:
+        return None
+    if not (0 < ec <= 100) or not (0 < et <= 100):
+        return None
+    ec, et = ec / 100, et / 100
+    x = (gamma - 1) / gamma
+    t2s = t1 * rp ** x
+    t2 = t1 + (t2s - t1) / ec
+    if t3 <= t2:
+        return None  # no room for heat addition
+    t4s = t3 * rp ** (-x)
+    t4 = t3 - et * (t3 - t4s)
+    wc, wt = cp * (t2 - t1), cp * (t3 - t4)
+    wnet = wt - wc
+    if wnet <= 0:
+        return None  # the compressor eats everything the turbine makes
+    qin = cp * (t3 - t2)
+    eta = wnet / qin * 100
+    qout = cp * (t4 - t1)  # exhaust heat above ambient — the HRSG's share
+    power = f"{mdot * wnet / 1000:,.2f} MW" if mdot and mdot > 0 \
+        else "— (add mass flow)"
+    rows = [f"{t2s:,.1f} K", f"{t2:,.1f} K", f"{t4s:,.1f} K",
+            f"{t4:,.1f} K", f"{wc:,.1f} kJ/kg", f"{wt:,.1f} kJ/kg",
+            f"{wnet:,.1f} kJ/kg", f"{wc / wt:.3f}", power,
+            f"{qout:,.1f} kJ/kg"]
+    return f"{eta:.1f}", "%", rows, \
+        "Cold-air-standard Brayton cycle (constant cp, γ) — expect " \
+        "Aspen's variable-property answer to sit ~2–4 points lower; " \
+        "pressure drops and blade cooling are ignored"
+
+
+def _r2_brayton_chart(v):
+    t1, t3 = v["Inlet temperature T1 (K)"], v["Turbine inlet T3 (K)"]
+    ec, et = v["Compressor efficiency (%)"], v["Turbine efficiency (%)"]
+    gamma, cp = v["Gamma"], v["cp (kJ/kg·K)"]
+    if None in (t1, t3, ec, et, gamma, cp) or t1 <= 0 or t3 <= t1 \
+            or gamma <= 1 or cp <= 0 or not (0 < ec <= 100) \
+            or not (0 < et <= 100):
+        return None
+    ec, et = ec / 100, et / 100
+    x = (gamma - 1) / gamma
+    eta_pts, work_pts = [], []
+    for step in range(41):
+        rp = 1.5 + step * (28.5 / 40)
+        t2 = t1 + (t1 * rp ** x - t1) / ec
+        if t3 <= t2:
+            continue
+        t4 = t3 - et * (t3 - t3 * rp ** (-x))
+        wnet = cp * ((t3 - t4) - (t2 - t1))
+        if wnet <= 0:
+            continue
+        eta_pts.append((rp, wnet / (cp * (t3 - t2)) * 100))
+        work_pts.append((rp, wnet))
+    if len(eta_pts) < 2:
+        return None
+    return {"type": "line", "x_unit": "pressure ratio",
+            "series": [
+                {"points": eta_pts, "color": "accent",
+                 "label": "Thermal efficiency (%)"},
+                {"points": work_pts, "color": "#ff9f0a",
+                 "label": "Net work (kJ/kg)"}]}
+
+
+WORKSHOP_CALCULATORS["Brayton Cycle"] = {
+    "fields": [num("Inlet temperature T1 (K)", "288"),
+               num("Inlet pressure P1 (bar)", "1.0"),
+               num("Pressure ratio", "10"),
+               num("Turbine inlet T3 (K)", "1400"),
+               num("Compressor efficiency (%)", "85"),
+               num("Turbine efficiency (%)", "88"),
+               num("Gamma", "1.4"),
+               num("cp (kJ/kg·K)", "1.005"),
+               num("Mass flow (kg/s)", optional=True)],
+    "rows": ["T2s — compressor exit (isentropic)", "T2 — compressor exit",
+             "T4s — turbine exit (isentropic)", "T4 — turbine exit",
+             "Compressor work", "Turbine work", "Net work",
+             "Back-work ratio", "Power output", "Exhaust heat (above T1)"],
+    "compute": _r2_brayton,
+    "chart": _r2_brayton_chart,
+    "about": "Air-standard Brayton cycle with real compressor/turbine "
+             "efficiencies — the gas-turbine maths behind a CCGT, for "
+             "sanity-checking Aspen runs and past papers.",
+}
+
+
+def _r2_compressible(v, fmt):
+    import math
+    gamma = v["Gamma"]
+    value = v["Value"]
+    if gamma is None or gamma <= 1 or value is None:
+        return None
+    if v["Given"] == "Mach number M":
+        mach = value
+        if mach <= 0:
+            return None
+        given_mach = True
+    else:
+        ratio = value
+        if ratio <= 0 or ratio > 1:
+            return None
+        mach = math.sqrt(2 / (gamma - 1) *
+                         (ratio ** (-(gamma - 1) / gamma) - 1))
+        given_mach = False
+    t_ratio = 1 / (1 + (gamma - 1) / 2 * mach ** 2)
+    p_ratio = t_ratio ** (gamma / (gamma - 1))
+    rho_ratio = t_ratio ** (1 / (gamma - 1))
+    a_ratio = (1 / mach) * ((2 / (gamma + 1)) *
+                            (1 + (gamma - 1) / 2 * mach ** 2)) ** \
+        ((gamma + 1) / (2 * (gamma - 1)))
+    crit = (2 / (gamma + 1)) ** (gamma / (gamma - 1))
+    choked = mach >= 1 or p_ratio <= crit + 1e-12
+    t0, p0 = v["Stagnation temperature T0 (K)"], \
+        v["Stagnation pressure P0 (bar)"]
+    r_gas = v["Gas constant R (J/kg·K)"] or 287
+    static_t = t0 * t_ratio if t0 else None
+    rows = [f"{t_ratio:.4f}", f"{p_ratio:.4f}", f"{rho_ratio:.4f}",
+            f"{a_ratio:.4f}",
+            "Yes — at or past the critical ratio" if choked else "No",
+            f"{static_t:,.1f} K" if static_t else "— (add T0)",
+            f"{p0 * p_ratio:,.3f} bar" if p0 else "— (add P0)",
+            f"{mach * math.sqrt(gamma * r_gas * static_t):,.0f} m/s"
+            if static_t else "— (add T0)"]
+    if mach > 1:
+        # normal shock: build P02/P01 from its static ratios and the
+        # downstream Mach so every factor is a textbook relation
+        m2_sq = ((gamma - 1) * mach ** 2 + 2) / \
+            (2 * gamma * mach ** 2 - (gamma - 1))
+        p2_p1 = 1 + 2 * gamma / (gamma + 1) * (mach ** 2 - 1)
+        p02_p01 = p2_p1 * \
+            ((1 + (gamma - 1) / 2 * m2_sq) /
+             (1 + (gamma - 1) / 2 * mach ** 2)) ** (gamma / (gamma - 1))
+        rows += [f"{math.sqrt(m2_sq):.4f}", f"{p02_p01:.4f}"]
+    else:
+        rows += ["— (subsonic)", "— (subsonic)"]
+    if given_mach:
+        headline, unit = f"{p_ratio:.4f}", "P/P0"
+    else:
+        headline, unit = f"{mach:.4f}", "Mach"
+    return headline, unit, rows, \
+        "1D steady isentropic flow of a calorically perfect gas; the " \
+        "shock rows are the normal-shock (Rankine–Hugoniot) relations"
+
+
+def _r2_compressible_chart(v):
+    import math
+    gamma = v["Gamma"]
+    if gamma is None or gamma <= 1:
+        return None
+    p_pts, a_pts = [], []
+    for step in range(57):
+        mach = 0.2 + step * (2.8 / 56)
+        t_ratio = 1 / (1 + (gamma - 1) / 2 * mach ** 2)
+        p_pts.append((mach, t_ratio ** (gamma / (gamma - 1))))
+        a_pts.append((mach, (1 / mach) * ((2 / (gamma + 1)) *
+                     (1 + (gamma - 1) / 2 * mach ** 2)) **
+                     ((gamma + 1) / (2 * (gamma - 1)))))
+    return {"type": "line", "x_unit": "Mach",
+            "series": [
+                {"points": p_pts, "color": "accent", "label": "P/P0"},
+                {"points": a_pts, "color": "#ff9f0a", "label": "A/A*"}]}
+
+
+WORKSHOP_CALCULATORS["Compressible Flow"] = {
+    "fields": [choice("Given", ["Mach number M", "Pressure ratio P/P0"]),
+               num("Value", "0.5"),
+               num("Gamma", "1.4"),
+               num("Stagnation temperature T0 (K)", optional=True),
+               num("Stagnation pressure P0 (bar)", optional=True),
+               num("Gas constant R (J/kg·K)", "287")],
+    "rows": ["T/T0", "P/P0", "ρ/ρ0", "A/A*", "Choked?",
+             "Static temperature", "Static pressure", "Velocity",
+             "Post-shock Mach M2", "Post-shock P02/P01"],
+    "compute": _r2_compressible,
+    "chart": _r2_compressible_chart,
+    "about": "Isentropic flow ratios and normal-shock relations — the "
+             "compressible-flow tables, without the book. Use γ = 1.33 "
+             "for hot turbine gas.",
+}
+
+
+def _r2_lmtd(v, fmt):
+    import math
+    th_in, th_out = v["Hot in (°C)"], v["Hot out (°C)"]
+    tc_in, tc_out = v["Cold in (°C)"], v["Cold out (°C)"]
+    if None in (th_in, th_out, tc_in, tc_out):
+        return None
+    if v["Flow arrangement"] == "Counter-flow":
+        dt1, dt2 = th_in - tc_out, th_out - tc_in
+    else:
+        dt1, dt2 = th_in - tc_in, th_out - tc_out
+    if dt1 <= 0 or dt2 <= 0:
+        return None  # temperature cross — physically impossible as drawn
+    if abs(dt1 - dt2) < 1e-9:
+        lmtd = dt1
+    else:
+        lmtd = (dt1 - dt2) / math.log(dt1 / dt2)
+    duty, u_val, area = v["Heat duty Q (kW)"], \
+        v["Overall U (W/m²·K)"], v["Area A (m²)"]
+    ua = duty / lmtd if duty and duty > 0 else None
+    area_req = ua * 1000 / u_val if ua and u_val and u_val > 0 else None
+    # effectiveness from the temperature changes alone: the energy
+    # balance pins the capacity-rate ratio (the stream with the bigger
+    # temperature swing is Cmin), and ε follows from its swing
+    dth, dtc = th_in - th_out, tc_out - tc_in
+    eps = cr = ntu = None
+    if dth > 0 and dtc > 0 and th_in > tc_in:
+        if dth >= dtc:
+            cr, eps = dtc / dth, dth / (th_in - tc_in)
+        else:
+            cr, eps = dth / dtc, dtc / (th_in - tc_in)
+        if eps < 1:
+            if v["Flow arrangement"] == "Counter-flow":
+                if abs(cr - 1) < 1e-9:
+                    ntu = eps / (1 - eps)
+                elif 1 - cr * eps > 0:
+                    ntu = math.log((1 - eps) / (1 - cr * eps)) / (cr - 1)
+            else:
+                if 1 - eps * (1 + cr) > 0:
+                    ntu = -math.log(1 - eps * (1 + cr)) / (1 + cr)
+    rows = [f"{dt1:,.1f} °C", f"{dt2:,.1f} °C",
+            f"{ua:,.2f} kW/K" if ua else "— (add Q)",
+            f"{area_req:,.1f} m²" if area_req else "— (add Q and U)",
+            f"{eps * 100:.1f}%" if eps is not None else "—",
+            f"{cr:.3f}" if cr is not None else "—",
+            f"{ntu:.2f}" if ntu else "—"]
+    return f"{lmtd:,.1f}", "°C LMTD", rows, \
+        "Constant U and cp, no phase change — for an HRSG, split it " \
+        "into economiser / evaporator / superheater sections and run " \
+        "each one separately"
+
+
+def _r2_lmtd_chart(v):
+    th_in, th_out = v["Hot in (°C)"], v["Hot out (°C)"]
+    tc_in, tc_out = v["Cold in (°C)"], v["Cold out (°C)"]
+    if None in (th_in, th_out, tc_in, tc_out):
+        return None
+    if v["Flow arrangement"] == "Counter-flow":
+        cold = [(0.0, tc_out), (1.0, tc_in)]
+    else:
+        cold = [(0.0, tc_in), (1.0, tc_out)]
+    return {"type": "line", "x_unit": "along the exchanger",
+            "series": [
+                {"points": [(0.0, th_in), (1.0, th_out)],
+                 "color": "#ff453a", "label": "Hot stream"},
+                {"points": cold, "color": "accent",
+                 "label": "Cold stream"}]}
+
+
+WORKSHOP_CALCULATORS["Heat Exchanger (LMTD & NTU)"] = {
+    "fields": [choice("Flow arrangement", ["Counter-flow", "Parallel-flow"]),
+               num("Hot in (°C)", "600"), num("Hot out (°C)", "200"),
+               num("Cold in (°C)", "100"), num("Cold out (°C)", "300"),
+               num("Heat duty Q (kW)", optional=True),
+               num("Overall U (W/m²·K)", optional=True),
+               num("Area A (m²)", optional=True)],
+    "rows": ["ΔT at end 1", "ΔT at end 2", "Required UA", "Required area",
+             "Effectiveness ε", "Capacity ratio Cr", "NTU (from ε)"],
+    "compute": _r2_lmtd,
+    "chart": _r2_lmtd_chart,
+    "about": "Log-mean temperature difference plus the ε-NTU picture "
+             "for a two-stream exchanger — HRSG pinch checks by hand.",
+}
+
+
+def _r2_fgr(v, fmt):
+    fuel = v["Fuel CH₄ flow (kg/s)"]
+    excess = v["Excess air (%)"]
+    fgr = v["FGR ratio (%)"]
+    o2_pct = v["Air O₂ (%)"]
+    if None in (fuel, excess, fgr, o2_pct):
+        return None
+    phi = o2_pct / 100
+    e, f = excess / 100, fgr / 100
+    if fuel <= 0 or e < 0 or not (0 <= f <= 0.6) or not (0 < phi < 0.5):
+        return None
+    # molar balance per mole of CH4, solved in closed form. S is the
+    # total O2 supplied to the burner (fresh + recycled) fixed by the
+    # excess-air figure; each product picks up its own recycled share,
+    # n_i = base_i / (1 - f), which is exactly the recycle fixed point
+    s_o2 = 2 * (1 + e)
+    denom = 1 - f
+    n_co2, n_h2o = 1 / denom, 2 / denom
+    n_o2 = (s_o2 - 2) / denom
+    # fresh air from the O2 balance: phi*A = S - f*n_o2
+    fresh = (s_o2 - f * n_o2) / phi
+    if fresh <= 0:
+        return None
+    n_n2 = (1 - phi) * fresh / denom
+    total_wet = n_co2 + n_h2o + n_o2 + n_n2
+    total_dry = total_wet - n_h2o
+    mw_air = phi * 32.00 + (1 - phi) * 28.014
+    mw_ch4 = 16.043
+    stoich_afr = (2 / phi) * mw_air / mw_ch4
+    actual_afr = fresh * mw_air / mw_ch4
+    mol_rate = fuel * 1000 / mw_ch4  # mol of fuel per second
+    flue_kg_s = mol_rate * (n_co2 * 44.009 + n_h2o * 18.015 +
+                            n_o2 * 32.00 + n_n2 * 28.014) / 1000
+    oxidiser_o2 = s_o2 / (fresh + f * total_wet) * 100
+
+    def pct(part, total):
+        return f"{part / total * 100:.2f}%"
+
+    rows = [f"{stoich_afr:.2f}", f"{actual_afr:.2f}",
+            pct(n_co2, total_wet), pct(n_h2o, total_wet),
+            pct(n_o2, total_wet), pct(n_n2, total_wet),
+            pct(n_co2, total_dry), pct(n_o2, total_dry),
+            pct(n_n2, total_dry), f"{oxidiser_o2:.1f}%",
+            f"{flue_kg_s:,.2f} kg/s", f"{fuel * 50.0:,.1f} MW"]
+    return f"{n_co2 / total_dry * 100:.2f}", "% dry CO₂", rows, \
+        "Pure CH₄, complete combustion; excess air is counted on the " \
+        "total O₂ supplied (fresh + recycled). Real grid gas carries " \
+        "some C₂H₆ and N₂, so treat this as a mass-balance check, " \
+        "not equilibrium chemistry"
+
+
+def _r2_fgr_chart(v):
+    out = _r2_fgr(v, lambda x: f"{x:g}")
+    if out is None:
+        return None
+    rows = out[2]
+    try:
+        co2 = float(rows[6].rstrip("%"))
+        o2 = float(rows[7].rstrip("%"))
+        n2 = float(rows[8].rstrip("%"))
+    except (ValueError, IndexError):
+        return None
+    return {"type": "stack", "unit": "",
+            "segments": [("CO₂", co2, "#ff9f0a"), ("O₂", o2, "#64d2ff"),
+                         ("N₂", n2, "#8e8e93")]}
+
+
+WORKSHOP_CALCULATORS["Flue Gas & FGR"] = {
+    "fields": [num("Fuel CH₄ flow (kg/s)", "1.0"),
+               num("Excess air (%)", "15"),
+               num("FGR ratio (%)", "0"),
+               num("Air O₂ (%)", "21")],
+    "rows": ["Stoich AFR (mass)", "Actual AFR (fresh air)",
+             "Wet CO₂", "Wet H₂O", "Wet O₂", "Wet N₂",
+             "Dry CO₂", "Dry O₂", "Dry N₂", "Oxidiser O₂",
+             "Flue gas flow", "Thermal input (LHV)"],
+    "compute": _r2_fgr,
+    "chart": _r2_fgr_chart,
+    "about": "Methane combustion with flue-gas recirculation — wet "
+             "and dry flue composition with the recycle balance solved, "
+             "for cross-checking selective-FGR Aspen streams.",
+}
+
+
+# Klipper input-shaper accel estimates: max_accel ≈ k · f² with the
+# shaper's smoothing at ζ ≈ 0.1 — an approximation of what
+# calibrate_shaper.py recommends, not a substitute for its output
+_R2_SHAPER_K = {"MZV": 2.4, "ZV": 1.6, "EI": 1.2, "2HUMP_EI": 0.8}
+
+
+def _r2_klipper_shaper(v, fmt):
+    fx, fy = v["X resonance (Hz)"], v["Y resonance (Hz)"]
+    shaper = v["Shaper"]
+    if not fx or not fy or fx <= 0 or fy <= 0:
+        return None
+    k = _R2_SHAPER_K[shaper]
+
+    def accel(freq):
+        return round(k * freq ** 2 / 50) * 50
+
+    ax_accel, ay_accel = accel(fx), accel(fy)
+    limiting = "X" if ax_accel <= ay_accel else "Y"
+    start = v["PA start"] or 0
+    factor = v["PA factor"]
+    height = v["Measured height (mm)"]
+    if height is not None and factor is not None and factor >= 0:
+        pa = f"{start + height * factor:.4f}"
+    else:
+        pa = "— (add tower height)"
+    lower = shaper.lower().replace("_", "_")
+    rows = [f"{ax_accel:,} mm/s²", f"{ay_accel:,} mm/s²",
+            f"{limiting} axis",
+            pa,
+            f"shaper_type_x: {lower} · shaper_freq_x: {fx:g} Hz",
+            f"shaper_type_y: {lower} · shaper_freq_y: {fy:g} Hz"]
+    return f"{min(ax_accel, ay_accel):,}", "mm/s² max accel (est.)", rows, \
+        "Accel figures are estimates from Klipper's shaper smoothing " \
+        "model (ζ ≈ 0.1) — the recommendation calibrate_shaper.py " \
+        "prints from your own resonance CSV wins. PA = start + " \
+        "height × factor, from the tuning tower"
+
+
+WORKSHOP_CALCULATORS["Input Shaper & PA"] = {
+    "fields": [num("X resonance (Hz)", "38"), num("Y resonance (Hz)", "42"),
+               choice("Shaper", ["MZV", "ZV", "EI", "2HUMP_EI"]),
+               num("PA start", "0"), num("PA factor", "0.005"),
+               num("Measured height (mm)", optional=True)],
+    "rows": ["X max accel (est.)", "Y max accel (est.)", "Limiting axis",
+             "pressure_advance", "Config — X axis", "Config — Y axis"],
+    "compute": _r2_klipper_shaper,
+    "about": "ADXL345 resonance frequencies and a pressure-advance "
+             "tower measurement turned into printer.cfg values for "
+             "Klipper input shaping.",
+}
+
+
+# --- Kitchen: batch meal prep ----------------------------------------------
+
+def _r2_parse_ingredients(raw):
+    """'Name, grams, kcal/100g, protein/100g, cost £' per line. The
+    name may itself contain commas — the four numbers are split off
+    from the right."""
+    items = []
+    for line in (raw or "").splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        parts = line.rsplit(",", 4)
+        if len(parts) != 5:
+            return None
+        try:
+            grams, kcal, protein, cost = (float(p) for p in parts[1:])
+        except ValueError:
+            return None
+        if grams < 0 or kcal < 0 or protein < 0 or cost < 0:
+            return None
+        items.append((parts[0].strip(), grams, kcal, protein, cost))
+    return items or None
+
+
+def _r2_meal_prep(v, fmt):
+    items = _r2_parse_ingredients(v["Ingredients"])
+    portions = v["Portions"]
+    if items is None or not portions or portions <= 0:
+        return None
+    total_kcal = sum(g / 100 * k for _n, g, k, _p, _c in items)
+    total_protein = sum(g / 100 * p for _n, g, _k, p, _c in items)
+    total_cost = sum(c for _n, _g, _k, _p, c in items)
+    if total_kcal <= 0:
+        return None
+    kcal_pp, protein_pp = total_kcal / portions, total_protein / portions
+    target = v["Target protein (g)"]
+    rows = [f"{total_kcal:,.0f} kcal", f"{total_protein:,.0f} g",
+            money(total_cost), money(total_cost / portions),
+            f"{total_protein / total_cost:,.0f} g" if total_cost else "—",
+            f"{total_kcal / total_protein:,.1f}" if total_protein else "—",
+            f"{protein_pp - target:+.1f} g per portion"
+            if target else "— (add a target)"]
+    return f"{kcal_pp:,.0f} kcal · {protein_pp:,.0f} g protein", \
+        "per portion", rows, \
+        "Raw weights, packet-label figures — UK labels legally carry " \
+        "±15–20% tolerance, and portions are assumed equal"
+
+
+def _r2_meal_prep_chart(v):
+    items = _r2_parse_ingredients(v["Ingredients"])
+    if not items:
+        return None
+    bars = [(name[:16], g / 100 * p, "accent")
+            for name, g, _k, p, _c in items if g / 100 * p > 0]
+    if not bars:
+        return None
+    return {"type": "bars", "unit": " g protein", "items": bars}
+
+
+KITCHEN_CALCULATORS["Meal-Prep Splitter"] = {
+    "fields": [{"label": "Ingredients", "type": "area",
+                "default": "Chicken breast, 1000, 165, 31, 6.50\n"
+                           "Rice (dry), 500, 360, 7, 1.20\n"
+                           "Cheddar, 200, 416, 25, 1.80",
+                "optional": False},
+               num("Portions", "10"),
+               num("Target protein (g)", optional=True)],
+    "rows": ["Batch calories", "Batch protein", "Batch cost",
+             "Cost per portion", "Protein per £", "kcal per g protein",
+             "Gap to protein target"],
+    "compute": _r2_meal_prep,
+    "chart": _r2_meal_prep_chart,
+    "about": "A bulk cook turned into per-portion calories, protein "
+             "and cost. One line per ingredient: name, grams, "
+             "kcal/100g, protein/100g, and what that amount cost.",
+}
+
+
+# --- Money: club, offers, journeys, bills -----------------------------------
+
+def _r2_club_treasurer(v, fmt):
+    import math
+    invoice = v["Total invoice (£)"]
+    subsidy = v["Club subsidy (£)"] or 0
+    full_n = v["Full-rate players"]
+    rookie_n = v["Rookie players"] or 0
+    discount = v["Rookie discount (%)"] or 0
+    buffer = v["Dropout buffer (%)"] or 0
+    if invoice is None or full_n is None or invoice <= 0 or full_n <= 0 \
+            or rookie_n < 0 or not (0 <= discount < 100) or buffer < 0:
+        return None
+    step = float(v["Round up to"][1:])
+    net = invoice - subsidy
+    if net <= 0:
+        return money(0), "per full-rate player", \
+            ["£0.00", money(net), money(net), money(0),
+             money(subsidy - invoice), "0"], \
+            "The subsidy covers the whole invoice — nothing to collect"
+    n_eff = full_n + rookie_n * (1 - discount / 100)
+    raw = net * (1 + buffer / 100) / n_eff
+    fee_full = math.ceil(raw / step) * step
+    fee_rookie = math.ceil(raw * (1 - discount / 100) / step) * step
+    collected = fee_full * full_n + fee_rookie * rookie_n
+    break_even = math.ceil(net / fee_full) if fee_full else 0
+    rows = [money(fee_rookie), money(net),
+            money(net * (1 + buffer / 100)), money(collected),
+            money(collected - net), f"{break_even}"]
+    return money(fee_full), "per full-rate player", rows, \
+        "Fees always round UP to the step, so the pot can't come up " \
+        "short on pennies; break-even is the fewest full-rate payers " \
+        "who must actually pay to cover the net cost"
+
+
+def _r2_offer_net(salary, employee_pct, bonus, plan):
+    """Annual take-home cash (after employee pension, tax, NI and
+    student loan) on the same salary-sacrifice basis as UK Take-Home
+    Pay, reusing its 2025/26 engines."""
+    pension = salary * employee_pct / 100
+    pay = salary - pension + bonus
+    tax = _income_tax_2025_26(pay, "England, Wales & NI")
+    ni = _ni_2025_26(pay)
+    loan = 0.0
+    if plan in STUDENT_LOANS:
+        spec = STUDENT_LOANS[plan]
+        loan = max(0.0, pay - spec["threshold"]) * spec["rate"]
+    return pay - tax - ni - loan
+
+
+def _r2_offer_compare(v, fmt):
+    plan = v["Student loan"]
+    hours = v["Hours per week"] or 37.5
+    if hours <= 0:
+        return None
+
+    def side(prefix):
+        salary = v[f"{prefix} salary (£)"]
+        if salary is None or salary <= 0:
+            return None
+        er = v[f"{prefix} employer pension (%)"] or 0
+        ee = v[f"{prefix} employee pension (%)"] or 0
+        bonus = v[f"{prefix} bonus (£/yr)"] or 0
+        signon = v[f"{prefix} sign-on (£)"] or 0
+        commute = v[f"{prefix} commute/rent (£/mo)"] or 0
+        if min(er, ee, bonus, signon, commute) < 0 or ee > 100 or er > 100:
+            return None
+        net_mo = _r2_offer_net(salary, ee, bonus, plan) / 12
+        comp_mo = net_mo + salary * er / 100 / 12
+        return {"net": net_mo, "comp": comp_mo,
+                "after": comp_mo - commute, "signon": signon,
+                "annual_comp": net_mo * 12 + salary * er / 100}
+
+    a, b = side("A"), side("B")
+    if a is None or b is None:
+        return None
+    delta = b["after"] - a["after"]
+    three_year = delta * 36 + (b["signon"] - a["signon"])
+    hourly = (b["annual_comp"] - a["annual_comp"]) / (hours * 52)
+    if abs(delta) < 0.50:
+        headline, unit = "Dead heat", ""
+    else:
+        winner = "Offer B" if delta > 0 else "Offer A"
+        headline, unit = f"{winner} +{money(abs(delta))}", "per month"
+    rows = [money(a["net"]), money(b["net"]), money(a["comp"]),
+            money(b["comp"]), money(a["after"]), money(b["after"]),
+            money(three_year), f"{hourly:+.2f} £/hr"]
+    return headline, unit, rows, \
+        "2025/26 England rates via the Take-Home Pay engine; pension " \
+        "is salary-sacrifice on base salary, bonuses treated as " \
+        "guaranteed, sign-on counted once in the 3-year line only"
+
+
+def _r2_offer_chart(v):
+    plan = v["Student loan"]
+
+    def comp(prefix):
+        salary = v[f"{prefix} salary (£)"]
+        if salary is None or salary <= 0:
+            return None
+        ee = v[f"{prefix} employee pension (%)"] or 0
+        er = v[f"{prefix} employer pension (%)"] or 0
+        bonus = v[f"{prefix} bonus (£/yr)"] or 0
+        net = _r2_offer_net(salary, ee, bonus, plan) / 12
+        return net, net + salary * er / 100 / 12
+
+    a, b = comp("A"), comp("B")
+    if a is None or b is None:
+        return None
+    return {"type": "bars", "unit": " £/mo",
+            "items": [("A take-home", a[0], "#ff9f0a"),
+                      ("B take-home", b[0], "#30d158"),
+                      ("A total comp", a[1], "#cc7a00"),
+                      ("B total comp", b[1], "#1f9d43")]}
+
+
+MONEY_CALCULATORS["Graduate Offer Comparator"] = {
+    "fields": [num("A salary (£)", "35000"),
+               num("A employer pension (%)", "5"),
+               num("A employee pension (%)", "5"),
+               num("A bonus (£/yr)", optional=True),
+               num("A sign-on (£)", optional=True),
+               num("A commute/rent (£/mo)", optional=True),
+               num("B salary (£)", "38000"),
+               num("B employer pension (%)", "5"),
+               num("B employee pension (%)", "5"),
+               num("B bonus (£/yr)", optional=True),
+               num("B sign-on (£)", optional=True),
+               num("B commute/rent (£/mo)", optional=True),
+               choice("Student loan",
+                      ["Plan 5", "Plan 2", "Plan 1", "Plan 4",
+                       "Postgraduate", "None"], "Plan 5"),
+               num("Hours per week", "37.5")],
+    "rows": ["A take-home / month", "B take-home / month",
+             "A total comp / month", "B total comp / month",
+             "A after commute / month", "B after commute / month",
+             "3-year difference (B − A)", "Effective hourly difference"],
+    "compute": _r2_offer_compare,
+    "chart": _r2_offer_chart,
+    "about": "Two job offers compared on what actually lands: "
+             "take-home after tax, NI and student loan, employer "
+             "pension on top, commute or rent difference taken off.",
+}
+
+MONEY_CALCULATORS["Club Treasurer Splitter"] = {
+    "fields": [num("Total invoice (£)"), num("Club subsidy (£)", optional=True),
+               num("Full-rate players", "20"),
+               num("Rookie players", optional=True),
+               num("Rookie discount (%)", "0"),
+               num("Dropout buffer (%)", "5"),
+               choice("Round up to", ["£0.50", "£1.00", "£5.00"], "£1.00")],
+    "rows": ["Rookie fee", "Net cost", "Target (with buffer)",
+             "Total collected", "Surplus to club pot",
+             "Break-even full-rate payers"],
+    "compute": _r2_club_treasurer,
+    "about": "Split a coach hire, kit order or referee bill across "
+             "the squad — subsidy, rookie discount and a dropout "
+             "buffer in, a per-player fee that always rounds up out.",
+}
+
+
+def _r2_journey_cost(v, fmt):
+    dist = v["One-way distance (miles)"]
+    mpg = v["Fuel economy (mpg)"]
+    price = v["Fuel price (p/L)"]
+    people = v["People splitting"] or 1
+    if None in (dist, mpg, price) or dist <= 0 or mpg <= 0 \
+            or price <= 0 or people <= 0:
+        return None
+    miles = dist * (2 if v["Trip"] == "Return" else 1)
+    litres = miles / mpg * 4.54609  # UK gallon in litres
+    cost = litres * price / 100
+    per_person = cost / people
+    train = v["Train ticket (£)"]
+    if train:
+        diff = per_person - train
+        vs_train = f"{'+' if diff >= 0 else '−'}{money(abs(diff))} " \
+                   f"({'car dearer' if diff >= 0 else 'car cheaper'})"
+    else:
+        vs_train = "— (add a ticket price)"
+    rows = [f"{litres:,.1f} L", money(per_person), money(miles * 0.45),
+            vs_train, f"{cost / miles * 100:.1f}p"]
+    return money(cost), "total fuel", rows, \
+        "Fuel only — the HMRC 45p/mile row is the honest full-cost " \
+        "benchmark once tyres, servicing and depreciation count"
+
+
+MONEY_CALCULATORS["Journey Cost"] = {
+    "fields": [num("One-way distance (miles)", "76"),
+               num("Fuel economy (mpg)", "45"),
+               num("Fuel price (p/L)", "140"),
+               num("People splitting", "1"),
+               choice("Trip", ["Return", "One-way"]),
+               num("Train ticket (£)", optional=True)],
+    "rows": ["Fuel used", "Cost per person", "HMRC 45p/mile benchmark",
+             "vs train (per person)", "Cost per mile"],
+    "compute": _r2_journey_cost,
+    "about": "What a drive actually costs in fuel, split per person, "
+             "with the train fare and the HMRC full-cost rate alongside "
+             "— Liverpool to Sheffield defaults included.",
+}
+
+
+def _r2_bill_settler(v, fmt):
+    import math
+    raw = v["Payments"] or ""
+    step = float(v["Round transfers to"][1:])
+    paid = {}
+    for line in raw.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        if ":" in line:
+            name, _sep, amount = line.rpartition(":")
+        elif "," in line:
+            name, _sep, amount = line.rpartition(",")
+        else:
+            return None
+        try:
+            value = float(amount.strip().replace("£", ""))
+        except ValueError:
+            return None
+        if value < 0 or not name.strip():
+            return None
+        paid[name.strip()] = paid.get(name.strip(), 0.0) + value
+    if len(paid) < 2:
+        return None
+    total = sum(paid.values())
+    share = total / len(paid)
+    # work in whole step units so rounded transfers settle exactly
+    units = {name: int(round((amount - share) / step))
+             for name, amount in paid.items()}
+    drift = sum(units.values())
+    if drift and units:
+        biggest = max(units, key=lambda n: abs(units[n]))
+        units[biggest] -= drift
+    debtors = sorted(([n, -u] for n, u in units.items() if u < 0),
+                     key=lambda x: -x[1])
+    creditors = sorted(([n, u] for n, u in units.items() if u > 0),
+                       key=lambda x: -x[1])
+    transfers = []
+    di = ci = 0
+    while di < len(debtors) and ci < len(creditors):
+        amount = min(debtors[di][1], creditors[ci][1])
+        if amount > 0:
+            transfers.append((debtors[di][0], creditors[ci][0],
+                              amount * step))
+        debtors[di][1] -= amount
+        creditors[ci][1] -= amount
+        if debtors[di][1] == 0:
+            di += 1
+        if creditors[ci][1] == 0:
+            ci += 1
+    names = ["Total spent", "Fair share", "Transfers needed"] + \
+        [f"{debtor} → {creditor}" for debtor, creditor, _a in transfers]
+    rows = [money(total), money(share), f"{len(transfers)}"] + \
+        [money(amount) for _d, _c, amount in transfers]
+    return money(share), "each", rows, \
+        "Equal split across everyone listed (put 'Name: 0' for anyone " \
+        "who hasn't paid yet); transfers are the greedy fewest, " \
+        "rounded to the chosen step", names
+
+
+MONEY_CALCULATORS["Bill Settler"] = {
+    "fields": [{"label": "Payments", "type": "area",
+                "default": "Alex: 42.50\nBen: 0\nSam: 18.00",
+                "optional": False},
+               choice("Round transfers to", ["£0.01", "£0.50", "£1.00"])],
+    "rows": ["Total spent", "Fair share", "Transfers needed"],
+    "compute": _r2_bill_settler,
+    "about": "Who paid what, in — the fewest bank transfers that "
+             "settle everyone up, out. One 'Name: amount' per line.",
+}
+
+
+# --- Body: weight-loss trajectory -------------------------------------------
+
+def _r2_weight_trajectory(v, fmt):
+    from datetime import date, timedelta
+    current = v["Current weight (kg)"]
+    target = v["Target weight (kg)"]
+    if current is None or target is None or current <= target \
+            or target <= 0:
+        return None
+    to_lose = current - target
+    if v["Mode"] == "Adaptive TDEE check":
+        intake = v["Recent intake (kcal/day)"]
+        lost = v["Weight lost (kg)"]
+        weeks_n = v["Over (weeks)"]
+        if None in (intake, lost, weeks_n) or lost <= 0 or weeks_n <= 0:
+            return None
+        rate = lost / weeks_n
+        tdee = intake + lost * 7700 / (7 * weeks_n)
+        headline, unit = f"{tdee:,.0f}", "kcal/day true TDEE"
+    else:
+        rate = v["Weekly loss rate (kg)"] or 0.5
+        if rate <= 0:
+            return None
+        tdee = None
+        weeks_total = to_lose / rate
+        when = date.today() + timedelta(days=weeks_total * 7)
+        headline, unit = when.strftime("%d %b %Y"), "projected target date"
+    weeks_total = to_lose / rate
+    deficit = rate * 7700 / 7
+
+    def checkpoint(weeks):
+        weight = max(target, current - rate * weeks)
+        return f"{weight:,.1f} kg"
+
+    rows = [f"{to_lose:,.1f} kg", f"{weeks_total:,.1f} weeks",
+            f"{deficit:,.0f} kcal/day", checkpoint(4), checkpoint(8),
+            checkpoint(12),
+            f"{tdee:,.0f} kcal/day" if tdee else
+            "— (use Adaptive TDEE check)"]
+    return headline, unit, rows, \
+        "Built on the 7,700 kcal/kg rule of thumb — an approximation: " \
+        "glycogen and water shifts can swamp fat change over less " \
+        "than 3–4 weeks, so judge the trend, not single weigh-ins"
+
+
+def _r2_weight_trajectory_chart(v):
+    current = v["Current weight (kg)"]
+    target = v["Target weight (kg)"]
+    if current is None or target is None or current <= target:
+        return None
+    if v["Mode"] == "Adaptive TDEE check":
+        lost, weeks_n = v["Weight lost (kg)"], v["Over (weeks)"]
+        if not lost or not weeks_n or weeks_n <= 0:
+            return None
+        rate = lost / weeks_n
+    else:
+        rate = v["Weekly loss rate (kg)"] or 0.5
+    if rate <= 0:
+        return None
+    weeks_total = (current - target) / rate
+    points = []
+    steps = max(2, min(52, int(weeks_total) + 1))
+    for i in range(steps + 1):
+        week = weeks_total * i / steps
+        points.append((week, max(target, current - rate * week)))
+    return {"type": "line", "x_unit": "weeks",
+            "hline": (target, "target"),
+            "series": [{"points": points, "color": "accent",
+                        "label": "Projected weight (kg)"}]}
+
+
+BODY_CALCULATORS["Weight-Loss Trajectory"] = {
+    "fields": [num("Current weight (kg)", "92"),
+               num("Target weight (kg)", "80"),
+               choice("Mode", ["Project from rate", "Adaptive TDEE check"]),
+               num("Weekly loss rate (kg)", "0.5"),
+               num("Recent intake (kcal/day)", optional=True),
+               num("Weight lost (kg)", optional=True),
+               num("Over (weeks)", optional=True)],
+    "rows": ["Weight to lose", "Weeks to target", "Daily deficit needed",
+             "Weight in 4 weeks", "Weight in 8 weeks", "Weight in 12 weeks",
+             "Implied true TDEE"],
+    "compute": _r2_weight_trajectory,
+    "chart": _r2_weight_trajectory_chart,
+    "about": "Project the road from today's weight to target at a "
+             "weekly rate — or work backwards from what you actually "
+             "ate and lost to find your real-world TDEE.",
+}
+
+
+# --- Sport: kicking & punting ------------------------------------------------
+
+def _r2_kick_ballistics(v, fmt):
+    import math
+    dist = v["Distance (yards)"]
+    hang = v["Hang time (s)"]
+    if not dist or not hang or dist <= 0 or hang <= 0:
+        return None
+    g = 9.81
+    dist_m = dist * 0.9144
+    vy = g * hang / 2
+    vx = dist_m / hang
+    speed = math.hypot(vx, vy)
+    angle = math.degrees(math.atan2(vy, vx))
+    apex_m = vy ** 2 / (2 * g)
+    wind = v["Wind (mph)"] or 0
+    # first-order drift: the ball adopts the wind gradually, so the
+    # average carry effect is roughly half wind speed × hang time
+    drift_yd = 0.5 * wind * 0.44704 * hang / 0.9144
+    rows = [f"{angle:.1f}°",
+            f"{apex_m * 3.28084:.0f} ft ({apex_m:.1f} m)",
+            f"{vx * 2.23694:.1f} mph",
+            f"{dist + drift_yd:,.0f} yds",
+            f"{dist_m:,.1f} m"]
+    notes = {
+        "Punt": "For reference, ~4.0 s is a solid college punt hang "
+                "time and NFL punters average a touch more. ",
+        "Field Goal": "Field-goal trajectory is flatter and quicker "
+                      "than a punt's — treat the apex as an estimate. ",
+        "Kickoff": "Kickoffs trade hang for distance; ~4.0 s with "
+                   "60+ yards is a strong college kickoff. ",
+    }
+    return f"{speed * 2.23694:.1f}", "mph launch speed", rows, \
+        notes[v["Kick type"]] + \
+        "Vacuum projectile maths: drag and spiral lift mean the true " \
+        "launch speed was likely ~10–15% higher than this"
+
+
+def _r2_kick_chart(v):
+    import math
+    dist = v["Distance (yards)"]
+    hang = v["Hang time (s)"]
+    if not dist or not hang or dist <= 0 or hang <= 0:
+        return None
+    g = 9.81
+    dist_m = dist * 0.9144
+    vy, vx = g * hang / 2, dist_m / hang
+    points = []
+    for i in range(41):
+        x_m = dist_m * i / 40
+        y_m = vy * (x_m / vx) - 0.5 * g * (x_m / vx) ** 2
+        points.append((x_m / 0.9144, max(0.0, y_m * 3.28084)))
+    return {"type": "line", "x_unit": "yards",
+            "series": [{"points": points, "color": "accent",
+                        "label": "Height (ft)"}]}
+
+
+SPORT_CALCULATORS["Kicking & Punting"] = {
+    "fields": [num("Distance (yards)", "45"), num("Hang time (s)", "4.2"),
+               num("Wind (mph)", optional=True),
+               choice("Kick type", ["Punt", "Field Goal", "Kickoff"])],
+    "rows": ["Launch angle", "Apex height", "Horizontal speed",
+             "Wind-adjusted range", "Distance (metres)"],
+    "compute": _r2_kick_ballistics,
+    "chart": _r2_kick_chart,
+    "about": "Distance and hang time turned into launch speed, apex "
+             "and a wind-adjusted range — special-teams feedback from "
+             "two numbers you can measure on any field.",
+}
+
+
+# formula lines for the round 2 tools (labels substituted by the GUI)
+FORMULAS.update({
+    "Brayton Cycle": "T2s = T1 × rp^((γ−1)/γ), η from actual T2/T4 "
+                     "at rp = {Pressure ratio}",
+    "Compressible Flow": "T0/T = 1 + (γ−1)/2 × M², γ = {Gamma}",
+    "Heat Exchanger (LMTD & NTU)": "LMTD = (ΔT1 − ΔT2) ÷ ln(ΔT1/ΔT2)",
+    "Flue Gas & FGR": "CH₄ + 2(1+e)(O₂ + 3.76N₂) with {FGR ratio (%)}% "
+                      "of the flue gas recycled",
+    "Journey Cost": "Litres = miles ÷ {Fuel economy (mpg)} mpg × 4.54609",
+    "Club Treasurer Splitter": "Fee = (invoice − subsidy) × "
+                               "(1 + buffer) ÷ effective players, "
+                               "rounded up",
+    "Input Shaper & PA": "PA = {PA start} + height × {PA factor}",
+})

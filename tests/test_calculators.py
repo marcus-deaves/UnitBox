@@ -547,3 +547,256 @@ def test_cli_calc(capsys):
     listing = capsys.readouterr().out
     assert "Beam Bending" in listing
     assert "Student Loan Projector" in listing
+
+
+# --- round 2 tools and extensions ---------------------------------------
+
+import calculators as _calc
+
+
+def _r2(book, name, values):
+    return book[name]["compute"](values, FMT)
+
+
+def test_r2_brayton_defaults():
+    headline, _unit, rows, _note = _r2(
+        _calc.WORKSHOP_CALCULATORS, "Brayton Cycle", {
+            "Inlet temperature T1 (K)": 288.0,
+            "Inlet pressure P1 (bar)": 1.0,
+            "Pressure ratio": 10.0,
+            "Turbine inlet T3 (K)": 1400.0,
+            "Compressor efficiency (%)": 85.0,
+            "Turbine efficiency (%)": 88.0,
+            "Gamma": 1.4, "cp (kJ/kg·K)": 1.005,
+            "Mass flow (kg/s)": 100.0})
+    assert headline == "35.0"
+    assert rows[0] == "556.0 K"      # T2s
+    assert rows[8] == "27.99 MW"     # net power at 100 kg/s
+
+
+def test_r2_compressible_mach_and_inverse():
+    headline, _unit, rows, _note = _r2(
+        _calc.WORKSHOP_CALCULATORS, "Compressible Flow", {
+            "Given": "Mach number M", "Value": 2.0, "Gamma": 1.4,
+            "Stagnation temperature T0 (K)": 300.0,
+            "Stagnation pressure P0 (bar)": None,
+            "Gas constant R (J/kg·K)": 287.0})
+    assert headline == "0.1278"          # P/P0 at M = 2, gamma 1.4
+    assert rows[8] == "0.5774"           # normal-shock M2
+    assert rows[9] == "0.7209"           # P02/P01
+    headline2, _u, _r, _n = _r2(
+        _calc.WORKSHOP_CALCULATORS, "Compressible Flow", {
+            "Given": "Pressure ratio P/P0", "Value": 0.1278,
+            "Gamma": 1.4, "Stagnation temperature T0 (K)": None,
+            "Stagnation pressure P0 (bar)": None,
+            "Gas constant R (J/kg·K)": 287.0})
+    assert headline2 == "2.0000"         # inverse recovers M = 2
+
+
+def test_r2_heat_exchanger_counter_flow():
+    headline, _unit, rows, _note = _r2(
+        _calc.WORKSHOP_CALCULATORS, "Heat Exchanger (LMTD & NTU)", {
+            "Flow arrangement": "Counter-flow",
+            "Hot in (°C)": 600.0, "Hot out (°C)": 200.0,
+            "Cold in (°C)": 100.0, "Cold out (°C)": 300.0,
+            "Heat duty Q (kW)": 1000.0, "Overall U (W/m²·K)": 50.0,
+            "Area A (m²)": None})
+    assert headline == "182.0"           # LMTD
+    assert rows[3] == "109.9 m²"         # area from Q = U A LMTD
+    assert rows[4] == "80.0%"            # effectiveness
+
+
+def test_r2_flue_gas_fgr_balance():
+    base = {"Fuel CH₄ flow (kg/s)": 1.0, "Excess air (%)": 15.0,
+            "Air O₂ (%)": 21.0}
+    headline, _unit, rows, _note = _r2(
+        _calc.WORKSHOP_CALCULATORS, "Flue Gas & FGR",
+        dict(base, **{"FGR ratio (%)": 0.0}))
+    assert headline == "10.05"           # dry CO2, no recycle
+    assert rows[0] == "17.13"            # stoichiometric AFR for CH4
+    assert rows[9] == "21.0%"            # oxidiser O2 undiluted
+    headline2, _u, rows2, _n = _r2(
+        _calc.WORKSHOP_CALCULATORS, "Flue Gas & FGR",
+        dict(base, **{"FGR ratio (%)": 20.0}))
+    assert headline2 == "10.34"          # recycle enriches dry CO2
+    assert rows2[9] == "17.0%"           # oxidiser O2 diluted by FGR
+
+
+def test_r2_input_shaper_pa():
+    headline, _unit, rows, _note = _r2(
+        _calc.WORKSHOP_CALCULATORS, "Input Shaper & PA", {
+            "X resonance (Hz)": 38.0, "Y resonance (Hz)": 42.0,
+            "Shaper": "MZV", "PA start": 0.0, "PA factor": 0.005,
+            "Measured height (mm)": 9.0})
+    assert headline == "3,450"           # MZV at 38 Hz, rounded to 50
+    assert rows[3] == "0.0450"           # 0 + 9 x 0.005
+
+
+def test_r2_meal_prep_splitter():
+    headline, _unit, rows, _note = _r2(
+        _calc.KITCHEN_CALCULATORS, "Meal-Prep Splitter", {
+            "Ingredients":
+                "Chicken, 1000, 165, 31, 6.50\n"
+                "Rice, 500, 360, 7, 1.20\n"
+                "Cheddar, 200, 416, 25, 1.80",
+            "Portions": 10.0, "Target protein (g)": 40.0})
+    assert headline == "428 kcal · 40 g protein"
+    assert rows[3] == "£0.95"            # cost per portion
+    assert rows[6] == "-0.5 g per portion"   # 39.5 g actual vs 40 target
+
+
+def test_r2_club_treasurer():
+    headline, _unit, rows, _note = _r2(
+        _calc.MONEY_CALCULATORS, "Club Treasurer Splitter", {
+            "Total invoice (£)": 600.0, "Club subsidy (£)": None,
+            "Full-rate players": 20.0, "Rookie players": None,
+            "Rookie discount (%)": 50.0, "Dropout buffer (%)": 5.0,
+            "Round up to": "£1.00"})
+    assert headline == "£32.00"          # 630 / 20 = 31.50 -> £32
+    assert rows[2] == "£630.00"          # collection target
+    assert rows[5] == "19"               # break-even full payers
+
+
+def test_r2_offer_comparator_plan5():
+    headline, _unit, rows, _note = _r2(
+        _calc.MONEY_CALCULATORS, "Graduate Offer Comparator", {
+            "A salary (£)": 35000.0, "A employer pension (%)": 5.0,
+            "A employee pension (%)": 5.0, "A bonus (£/yr)": None,
+            "A sign-on (£)": None, "A commute/rent (£/mo)": None,
+            "B salary (£)": 38000.0, "B employer pension (%)": 5.0,
+            "B employee pension (%)": 5.0, "B bonus (£/yr)": None,
+            "B sign-on (£)": None, "B commute/rent (£/mo)": None,
+            "Student loan": "Plan 5", "Hours per week": None})
+    assert headline.startswith("Offer B")
+    assert rows[0] == "£2,226.42"        # A net per month
+    assert rows[1] == "£2,376.05"        # B net per month
+
+
+def test_r2_journey_cost():
+    headline, _unit, rows, _note = _r2(
+        _calc.MONEY_CALCULATORS, "Journey Cost", {
+            "One-way distance (miles)": 38.0, "Trip": "Return",
+            "Fuel economy (mpg)": 45.0, "Fuel price (p/L)": 140.0,
+            "People splitting": 1.0, "Train ticket (£)": 30.0})
+    assert headline == "£10.75"          # 76 miles, 7.7 L at 140p
+    assert rows[2] == "£34.20"           # HMRC 45p/mile on 76 miles
+    assert rows[3] == "−£19.25 (car cheaper)"
+
+
+def test_r2_bill_settler():
+    headline, _unit, rows, _note, names = _r2(
+        _calc.MONEY_CALCULATORS, "Bill Settler", {
+            "Payments": "Alex: 42.50\nBen: 0\nSam: 18",
+            "Round transfers to": "£0.01"})
+    assert headline == "£20.17"          # equal share
+    assert names[3] == "Ben → Alex"
+    assert rows[3] == "£20.17"
+    assert rows[4] == "£2.17"            # Sam's top-up
+
+
+def test_r2_weight_loss_trajectory():
+    from datetime import date, timedelta
+    headline, _unit, rows, _note = _r2(
+        _calc.BODY_CALCULATORS, "Weight-Loss Trajectory", {
+            "Mode": "Project from rate",
+            "Current weight (kg)": 92.0, "Target weight (kg)": 80.0,
+            "Weekly loss rate (kg)": 0.5,
+            "Recent intake (kcal/day)": None,
+            "Weight lost (kg)": None, "Over (weeks)": None})
+    assert headline == (date.today() + timedelta(days=168)).strftime(
+        "%d %b %Y")
+    assert rows[1] == "24.0 weeks"
+    assert rows[2] == "550 kcal/day"
+    headline2, _u, _r, _n = _r2(
+        _calc.BODY_CALCULATORS, "Weight-Loss Trajectory", {
+            "Mode": "Adaptive TDEE check",
+            "Current weight (kg)": 92.0, "Target weight (kg)": 80.0,
+            "Weekly loss rate (kg)": None,
+            "Recent intake (kcal/day)": 2200.0,
+            "Weight lost (kg)": 2.0, "Over (weeks)": 4.0})
+    assert headline2 == "2,750"          # 2200 + 2x7700 / 28
+
+
+def test_r2_kicking_punting():
+    headline, _unit, rows, _note = _r2(
+        _calc.SPORT_CALCULATORS, "Kicking & Punting", {
+            "Kick type": "Punt", "Distance (yards)": 45.0,
+            "Hang time (s)": 4.2, "Wind (mph)": None})
+    assert headline == "51.0"            # launch speed, mph
+    assert rows[0] == "64.6°"            # launch angle
+    assert rows[1].startswith("71 ft")   # apex
+
+
+def test_r2_esteps_klipper_rotation_distance():
+    headline, _unit, rows, _note, names = _r2(
+        _calc.WORKSHOP_CALCULATORS, "E-Steps Calibration", {
+            "Firmware": "Klipper (rotation_distance)",
+            "Current E-steps": 32.0,
+            "Requested (mm)": 100.0, "Measured (mm)": 96.0,
+            "Expected wall (mm)": None, "Measured wall (mm)": None})
+    assert headline == "30.720"          # 32 x 96 / 100 (inverse of Marlin)
+    assert names[0] == "New rotation distance"
+    assert rows[4] == "—"                # no wall data, flow row blank
+
+
+def test_r2_discount_vat_stacked():
+    headline, _unit, rows, _note = _r2(
+        _calc.MONEY_CALCULATORS, "Discount & VAT", {
+            "Price (£)": 100.0, "Discount (%)": 20.0,
+            "Second discount (%)": 15.0})
+    assert headline == "£68.00"          # sequential, not additive
+    assert rows[2] == "32.0%"            # combined discount
+
+
+def test_r2_fantasy_kicker_scoring():
+    headline, _unit, rows, _note = _r2(
+        _calc.SPORT_CALCULATORS, "Fantasy Points", {
+            "Scoring": "Standard",
+            "Passing yards": 0.0, "Passing TDs": 0.0,
+            "Interceptions thrown": 0.0,
+            "Rushing yards": 0.0, "Rushing TDs": 0.0,
+            "Receptions": 0.0,
+            "Receiving yards": 0.0, "Receiving TDs": 0.0,
+            "Fumbles lost": 0.0,
+            "FG 0–39": 2.0, "FG 40–49": 0.0, "FG 50+": 1.0,
+            "PAT made": 3.0, "Kicks missed": 1.0})
+    assert headline == "13.0"            # 2x3 + 5 + 3x1 - 1
+    assert rows[3] == "13.0"             # Kicking row
+
+
+def test_r2_air_fryer_multi_item():
+    headline, _unit, rows, _note = _r2(
+        _calc.KITCHEN_CALCULATORS, "Air Fryer Converter", {
+            "Oven temperature (°C)": 200.0, "Oven time (minutes)": 40.0,
+            "Item 2 oven time (min)": 25.0,
+            "Item 3 oven time (min)": None})
+    assert "32 min" in headline          # main item, x0.8
+    assert rows[3] == "20 min · start at +12 min"
+
+
+def test_r2_compound_pie_split():
+    headline, _unit, rows, _note = _r2(
+        _calc.MONEY_CALCULATORS, "Compound Interest", {
+            "Starting amount (£)": 1000.0,
+            "Monthly contribution (£)": 100.0,
+            "Annual return (%)": 5.0, "Years": 10.0,
+            "Inflation (%)": None, "Pie weights (%)": "60, 25, 15"})
+    assert "£60.00" in rows[5]           # monthly split follows weights
+    assert "15%" in rows[6]              # projected end split
+
+
+def test_r2_race_splits_negative():
+    headline, _unit, rows, _note, names = _r2(
+        _calc.SPORT_CALCULATORS, "Race Splits", {
+            "Distance": "5K", "Target time": "25:00",
+            "Custom distance (km)": None, "Negative split (%)": 2.0})
+    assert names[0] == "1st-half pace /km"
+    assert rows[0] == "5:03"             # slower first half
+    assert rows[-1] == "25:00"           # still lands on target
+
+
+def test_r2_scratchpad_constants():
+    lines = _calc.scratchpad_results(
+        "staff_disc = 15\n100 * (1 - staff_disc / 100)",
+        {"staff_disc": 15.0})
+    assert lines == ["15", "85"]

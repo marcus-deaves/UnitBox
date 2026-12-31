@@ -318,6 +318,21 @@ class ConverterApp(ctk.CTk):
         self.pins = self._state.get("pins", [])
         self.history = self._state.get("history", [])
         self.notes = self._state.get("notes", {})
+        # round 2 platform state: My Constants, home contexts, pin groups
+        self.constants = self._state.get("constants", {})
+        if not isinstance(self.constants, dict):
+            self.constants = {}
+        self.contexts = self._state.get("contexts")
+        if not isinstance(self.contexts, dict):
+            self.contexts = {"Liverpool": {}, "Sheffield": {}}
+        self.context_name = self._state.get("context") or ""
+        if self.context_name not in self.contexts:
+            self.context_name = ""
+        self.pin_groups = self._state.get("pin_groups", {})
+        if not isinstance(self.pin_groups, dict):
+            self.pin_groups = {}
+        self.pin_group_filter = ""
+        self._const_win = None
         self._note_after = None
         self._batch_win = None
         self._scratch_win = None
@@ -512,6 +527,10 @@ class ConverterApp(ctk.CTk):
             "pins": self.pins,
             "history": self.history[-200:],
             "notes": self.notes,
+            "constants": self.constants,
+            "contexts": self.contexts,
+            "context": self.context_name,
+            "pin_groups": self.pin_groups,
             "inputs": self.saved_inputs,
             "rates": self.rates_cache,
             "last_mode": self.mode,
@@ -751,6 +770,13 @@ class ConverterApp(ctk.CTk):
                       text_color=TEXT, font=self.font_label,
                       command=self._open_presets).pack(side="left",
                                                        padx=(8, 0))
+        self.context_button = ctk.CTkButton(
+            footer, text="", height=30, corner_radius=8,
+            fg_color="transparent", hover_color=CONTROL,
+            text_color=SECONDARY, font=self.font_note, anchor="w",
+            command=self._cycle_context)
+        self.context_button.pack(fill="x", pady=(0, 8))
+        self._refresh_context_button()
         self.footer_line1 = ctk.CTkLabel(footer, text="", font=self.font_note,
                                          text_color=FAINT, anchor="w")
         self.footer_line1.pack(fill="x")
@@ -800,7 +826,31 @@ class ConverterApp(ctk.CTk):
         ctk.CTkLabel(self.pins_frame, text="PINNED", font=self.font_section,
                      text_color=FAINT, anchor="w").pack(fill="x", padx=8,
                                                         pady=(14, 4))
-        for pin in self.pins:
+        # pin groups: a segmented filter above the list once any pin
+        # carries a group (right-click a pin to assign one)
+        groups = sorted({g for g in self.pin_groups.values() if g})
+        visible = self.pins
+        if groups:
+            if self.pin_group_filter and \
+                    self.pin_group_filter not in groups:
+                self.pin_group_filter = ""
+            seg = ctk.CTkSegmentedButton(
+                self.pins_frame, values=["All"] + groups,
+                font=self.font_note, height=26, corner_radius=8,
+                fg_color=CONTROL, selected_color=self.accent,
+                selected_hover_color=self.accent_press,
+                unselected_color=CONTROL, unselected_hover_color=HOVER,
+                text_color=TEXT,
+                command=self._set_pin_group_filter)
+            seg.set(self.pin_group_filter or "All")
+            seg.pack(fill="x", padx=8, pady=(0, 4))
+            if self.pin_group_filter:
+                visible = [p for p in self.pins
+                           if self.pin_groups.get(p) ==
+                           self.pin_group_filter]
+                if not visible:
+                    visible = self.pins
+        for pin in visible:
             mode, _, item = pin.partition(":")
             button = ctk.CTkButton(
                 self.pins_frame, text=f"★  {item}  ·  {mode}",
@@ -811,6 +861,58 @@ class ConverterApp(ctk.CTk):
             button.pack(fill="x", pady=1)
             button.bind("<Button-3>", lambda event, p=pin:
                         self._pin_menu(event, p))
+
+    def _set_pin_group_filter(self, value):
+        self.pin_group_filter = "" if value == "All" else value
+        self.build_pins()
+
+    def _set_pin_group(self, pin, group):
+        if group:
+            self.pin_groups[pin] = group
+        else:
+            self.pin_groups.pop(pin, None)
+        self.build_pins()
+        self._save_state()
+
+    def _new_pin_group(self, pin):
+        existing = sorted({g for g in self.pin_groups.values() if g})
+        win = ctk.CTkToplevel(self, fg_color=BG)
+        win.title("New pin group")
+        win.geometry("320x190")
+        win.transient(self)
+        win.bind("<Escape>", lambda _e: win.destroy())
+        ctk.CTkLabel(win, text="Group name", font=self.font_label,
+                     text_color=TEXT, anchor="w").pack(fill="x", padx=16,
+                                                       pady=(14, 6))
+        entry = ctk.CTkEntry(win, font=self.font_label, height=34,
+                             corner_radius=8, fg_color=CONTROL,
+                             border_width=0, text_color=TEXT)
+        entry.pack(fill="x", padx=16)
+        entry.focus_set()
+        status = ctk.CTkLabel(win, text="", font=self.font_note,
+                              text_color="#ff453a", anchor="w")
+        status.pack(fill="x", padx=16, pady=(6, 0))
+
+        def create():
+            name = entry.get().strip()
+            if not name:
+                status.configure(text="Give the group a name first.")
+                return
+            if name not in existing and len(existing) >= 4:
+                status.configure(
+                    text="Four groups is the cap — the sidebar stays "
+                         "uncluttered.")
+                return
+            self._set_pin_group(pin, name)
+            win.destroy()
+
+        entry.bind("<Return>", lambda _e: create())
+        ctk.CTkButton(win, text="Create group", height=34,
+                      corner_radius=8, fg_color=self.accent,
+                      hover_color=self.accent_press,
+                      text_color=on_accent(self.accent),
+                      font=self.font_label, command=create).pack(
+                          fill="x", padx=16, pady=(10, 14))
 
     def _pin_menu(self, event, pin):
         menu = tk.Menu(self, tearoff=0, bg=PANEL, fg=TEXT,
@@ -827,10 +929,28 @@ class ConverterApp(ctk.CTk):
                 self._save_state()
 
         menu.add_command(label="Unpin", command=lambda: (
-            self.pins.remove(pin), self.build_pins(),
+            self.pins.remove(pin), self.pin_groups.pop(pin, None),
+            self.build_pins(),
             self._refresh_pin_button(), self._save_state()))
         menu.add_command(label="Move up", command=lambda: move(-1))
         menu.add_command(label="Move down", command=lambda: move(1))
+        menu.add_separator()
+        groups_menu = tk.Menu(menu, tearoff=0, bg=PANEL, fg=TEXT,
+                              activebackground=self.accent,
+                              activeforeground=on_accent(self.accent),
+                              bd=0)
+        current = self.pin_groups.get(pin, "")
+        groups_menu.add_command(
+            label=("✓ " if not current else "") + "No group",
+            command=lambda: self._set_pin_group(pin, ""))
+        for name in sorted({g for g in self.pin_groups.values() if g}):
+            groups_menu.add_command(
+                label=("✓ " if name == current else "") + name,
+                command=lambda n=name: self._set_pin_group(pin, n))
+        groups_menu.add_command(
+            label="New group…",
+            command=lambda: self._new_pin_group(pin))
+        menu.add_cascade(label="Group", menu=groups_menu)
         menu.tk_popup(event.x_root, event.y_root)
 
     def _jump_to(self, mode, item):
@@ -846,6 +966,7 @@ class ConverterApp(ctk.CTk):
         key = f"{self.mode}:{self.selection}"
         if key in self.pins:
             self.pins.remove(key)
+            self.pin_groups.pop(key, None)
         else:
             self.pins.append(key)
         self.build_pins()
@@ -1506,8 +1627,51 @@ class ConverterApp(ctk.CTk):
                 else:
                     values[field["label"]] = self._num_or_expr(raw)
                     if values[field["label"]] is None:
-                        valid = False
+                        # unit-aware paste: "12.5 bar" typed or pasted
+                        # into a "(kPa)" field converts instead of
+                        # failing — the field is rewritten with the
+                        # converted value so what you see is what
+                        # was used
+                        converted = self._unit_aware_value(field, raw)
+                        if converted is not None:
+                            values[field["label"]] = converted
+                            try:
+                                widget.delete(0, "end")
+                                widget.insert(0, f"{converted:g}")
+                            except Exception:
+                                pass
+                        else:
+                            valid = False
         return values, valid
+
+    def _unit_aware_value(self, field, raw):
+        """Resolve '<number> <unit>' against the unit named in the
+        field's label — '(kPa)', '(kg)', '(°C)'. Only fires when the
+        pasted unit and the label unit resolve unambiguously to the
+        same category and differ from each other; anything else
+        returns None and the input is treated as before."""
+        match = re.fullmatch(r"(-?\d+(?:\.\d+)?)\s*([a-zA-Z°µ][a-zA-Z°µ /]*)",
+                             (raw or "").strip())
+        if not match:
+            return None
+        label_match = re.search(r"\(([^()]*)\)\s*$", field["label"])
+        if not label_match:
+            return None
+        aliases = self._unit_aliases()
+        source = aliases.get(match.group(2).strip().lower())
+        target = aliases.get(
+            label_match.group(1).strip().lower().replace("°", ""))
+        if not source or not target or source[0] != target[0] \
+                or source[1] == target[1]:
+            return None
+        try:
+            if source[0] == "Temperature":
+                return convert_temperature(float(match.group(1)),
+                                           source[1], target[1])
+            return convert(float(match.group(1)), source[0], source[1],
+                           target[1])
+        except (ValueError, KeyError):
+            return None
 
     def _open_batch(self):
         if self._batch_win is not None:
@@ -1748,7 +1912,7 @@ class ConverterApp(ctk.CTk):
             self._state["scratchpad"] = text
             self._save_state()
             try:
-                lines = scratchpad_results(text)
+                lines = scratchpad_results(text, self._constants_map())
             except Exception:
                 lines = []
             gutter.configure(state="normal")
@@ -1947,7 +2111,7 @@ class ConverterApp(ctk.CTk):
     def _open_settings(self):
         win = ctk.CTkToplevel(self, fg_color=BG)
         win.title("Settings")
-        win.geometry("400x570")
+        win.geometry("400x615")
         win.transient(self)
         win.bind("<Escape>", lambda _e: win.destroy())
         ctk.CTkLabel(win, text="Settings", font=self.font_title,
@@ -1982,6 +2146,9 @@ class ConverterApp(ctk.CTk):
                 text="On" if self._state.get("topmost") else "Off")
             buttons["profile"].configure(
                 text="Saved ✓" if self._state.get("profile") else "Not set")
+            buttons["constants"].configure(
+                text=f"{len(self.constants)} saved"
+                if self.constants else "Not set")
 
         def cycle_zoom():
             steps = [0.8, 0.9, 1.0, 1.1, 1.25, 1.5]
@@ -2008,6 +2175,8 @@ class ConverterApp(ctk.CTk):
             self._toggle_topmost(), refresh()))
         buttons["profile"] = row("My Profile", "", lambda: (
             win.destroy(), self._open_profile()))
+        buttons["constants"] = row("My Constants", "", lambda: (
+            win.destroy(), self._open_constants()))
         refresh()
         ctk.CTkLabel(win, text="Your data — presets, pins, profile, "
                                "notes, history and inputs all live in "
@@ -2021,6 +2190,215 @@ class ConverterApp(ctk.CTk):
         row("Restore", "Import…", lambda: self._import_backup(win))
         row("Data file", "Open folder", self._open_data_folder)
         row("Custom tools", "Open folder", self._open_data_folder)
+
+    def _open_constants(self):
+        """My Constants editor: named numbers usable in any field
+        expression, the quick bar and the scratchpad, plus the two
+        home contexts' override sets."""
+        if self._const_win is not None:
+            try:
+                self._const_win.lift()
+                return
+            except tk.TclError:
+                self._const_win = None
+        win = ctk.CTkToplevel(self, fg_color=BG)
+        win.title("My Constants")
+        win.geometry("600x660")
+        win.transient(self)
+        self._const_win = win
+
+        def close():
+            self._const_win = None
+            win.destroy()
+
+        win.protocol("WM_DELETE_WINDOW", close)
+        win.bind("<Escape>", lambda _e: close())
+        ctk.CTkLabel(win, text="My Constants", font=self.font_title,
+                     text_color=TEXT, anchor="w").pack(
+                         fill="x", padx=16, pady=(14, 2))
+        ctk.CTkLabel(
+            win, text="Name a number once — petg_nozzle = 240, "
+                      "staff_disc = 15 — then use the name in any "
+                      "field expression (38.50 * (1 - staff_disc/100)), "
+                      "in the quick bar (Ctrl+K) or in the scratchpad. "
+                      "Names are letters, digits and underscores.",
+            font=self.font_note, text_color=SECONDARY, anchor="w",
+            wraplength=560, justify="left").pack(fill="x", padx=16,
+                                                 pady=(0, 8))
+        scroll = ctk.CTkScrollableFrame(win, fg_color="transparent",
+                                        height=230)
+        scroll.pack(fill="both", expand=True, padx=12)
+        rows = []
+
+        def add_row(name="", value="", note=""):
+            frame = ctk.CTkFrame(scroll, fg_color="transparent")
+            frame.pack(fill="x", pady=2)
+            name_e = ctk.CTkEntry(
+                frame, font=self.font_label, height=32, width=150,
+                corner_radius=8, fg_color=CONTROL, border_width=0,
+                text_color=TEXT, placeholder_text="name")
+            name_e.pack(side="left", padx=(0, 6))
+            value_e = ctk.CTkEntry(
+                frame, font=self.font_label, height=32, width=90,
+                corner_radius=8, fg_color=CONTROL, border_width=0,
+                text_color=TEXT, placeholder_text="value")
+            value_e.pack(side="left", padx=(0, 6))
+            note_e = ctk.CTkEntry(
+                frame, font=self.font_label, height=32,
+                corner_radius=8, fg_color=CONTROL, border_width=0,
+                text_color=TEXT, placeholder_text="unit / note")
+            note_e.pack(side="left", fill="x", expand=True, padx=(0, 6))
+            if name:
+                name_e.insert(0, name)
+            if value:
+                value_e.insert(0, value)
+            if note:
+                note_e.insert(0, note)
+            record = (frame, name_e, value_e, note_e)
+            ctk.CTkButton(
+                frame, text="✕", width=32, height=32, corner_radius=8,
+                fg_color=CONTROL, hover_color=HOVER, text_color=TEXT,
+                font=self.font_label,
+                command=lambda: (frame.destroy(),
+                                 rows.remove(record))).pack(side="left")
+            rows.append(record)
+
+        for name in sorted(self.constants):
+            entry = self.constants[name]
+            if isinstance(entry, dict):
+                raw = entry.get("value", "")
+                add_row(name, f"{raw:g}" if isinstance(raw, (int, float))
+                        else str(raw), str(entry.get("note", "")))
+            else:
+                add_row(name, str(entry), "")
+        if not rows:
+            add_row()
+        ctk.CTkButton(win, text="＋ Add constant", height=32,
+                      corner_radius=8, fg_color=CONTROL,
+                      hover_color=HOVER, text_color=TEXT,
+                      font=self.font_label,
+                      command=lambda: add_row()).pack(
+                          fill="x", padx=16, pady=(6, 2))
+        ctk.CTkLabel(win, text="Home contexts — overrides",
+                     font=self.font_section, text_color=TEXT,
+                     anchor="w").pack(fill="x", padx=16, pady=(12, 2))
+        ctk.CTkLabel(
+            win, text="A context overrides constants while it's "
+                      "active — switch with the ⌂ pill in the sidebar. "
+                      "One 'name = value' per line.",
+            font=self.font_note, text_color=SECONDARY, anchor="w",
+            wraplength=560, justify="left").pack(fill="x", padx=16,
+                                                 pady=(0, 6))
+        context_boxes = {}
+        for ctx_name in ("Liverpool", "Sheffield"):
+            ctk.CTkLabel(win, text=ctx_name, font=self.font_label,
+                         text_color=SECONDARY, anchor="w").pack(
+                             fill="x", padx=16)
+            box = ctk.CTkTextbox(win, font=self.font_label, height=52,
+                                 corner_radius=8, fg_color=CONTROL,
+                                 border_width=0, text_color=TEXT)
+            box.pack(fill="x", padx=16, pady=(0, 6))
+            overrides = self.contexts.get(ctx_name) or {}
+            if overrides:
+                box.insert("1.0", "\n".join(
+                    f"{key} = {val:g}" if isinstance(val, (int, float))
+                    else f"{key} = {val}"
+                    for key, val in sorted(overrides.items())))
+            context_boxes[ctx_name] = box
+        status = ctk.CTkLabel(win, text="", font=self.font_note,
+                              text_color="#ff453a", anchor="w")
+        status.pack(fill="x", padx=16, pady=(2, 0))
+        buttons = ctk.CTkFrame(win, fg_color="transparent")
+        buttons.pack(fill="x", padx=16, pady=(4, 14))
+
+        def save():
+            new_constants = {}
+            for _frame, name_e, value_e, note_e in rows:
+                name = name_e.get().strip()
+                raw_value = value_e.get().strip()
+                if not name and not raw_value:
+                    continue
+                if not re.fullmatch(r"[A-Za-z_]\w*", name):
+                    status.configure(
+                        text=f"'{name}' isn't a usable name — letters, "
+                             "digits and underscores, not starting "
+                             "with a digit.")
+                    return
+                if name in new_constants:
+                    status.configure(text=f"'{name}' is listed twice.")
+                    return
+                try:
+                    value = float(raw_value)
+                except ValueError:
+                    status.configure(
+                        text=f"'{name}' needs a numeric value.")
+                    return
+                new_constants[name] = {"value": value,
+                                       "note": note_e.get().strip()}
+            new_contexts = {}
+            for ctx_name, box in context_boxes.items():
+                overrides = {}
+                for line in box.get("1.0", "end-1c").splitlines():
+                    line = line.strip()
+                    if not line:
+                        continue
+                    match = re.fullmatch(
+                        r"([A-Za-z_]\w*)\s*[=:]\s*(-?[\d.]+)", line)
+                    if not match:
+                        status.configure(
+                            text=f"{ctx_name}: can't read '{line}' — "
+                                 "use name = value.")
+                        return
+                    overrides[match.group(1)] = float(match.group(2))
+                new_contexts[ctx_name] = overrides
+            for key, val in self.contexts.items():
+                new_contexts.setdefault(key, val)
+            self.constants = new_constants
+            self.contexts = new_contexts
+            if self.context_name not in self.contexts:
+                self.context_name = ""
+            self._save_state()
+            self._refresh_context_button()
+            self.update_result()
+            close()
+
+        ctk.CTkButton(buttons, text="Cancel", height=34, width=110,
+                      corner_radius=8, fg_color=CONTROL,
+                      hover_color=HOVER, text_color=TEXT,
+                      font=self.font_label, command=close).pack(
+                          side="right", padx=(8, 0))
+        ctk.CTkButton(buttons, text="Save constants", height=34,
+                      width=150, corner_radius=8, fg_color=self.accent,
+                      hover_color=self.accent_press,
+                      text_color=on_accent(self.accent),
+                      font=self.font_label, command=save).pack(
+                          side="right")
+
+    def _refresh_context_button(self):
+        button = getattr(self, "context_button", None)
+        if button is None:
+            return
+        try:
+            if self.context_name:
+                button.configure(text=f"⌂  {self.context_name}  ·  switch")
+            else:
+                button.configure(text="⌂  Home context: off  ·  switch")
+        except tk.TclError:
+            pass
+
+    def _cycle_context(self):
+        """Cycle the home context: off → each defined context → off.
+        Only constant resolution changes (expressions re-evaluate on
+        the current tool) — fields already typed are never rewritten."""
+        options = [""] + sorted(self.contexts)
+        try:
+            index = options.index(self.context_name)
+        except ValueError:
+            index = -1
+        self.context_name = options[(index + 1) % len(options)]
+        self._save_state()
+        self._refresh_context_button()
+        self.update_result()
 
     def _export_backup(self):
         from tkinter import filedialog
@@ -2061,6 +2439,16 @@ class ConverterApp(ctk.CTk):
         self.pins = data.get("pins", [])
         self.history = data.get("history", [])
         self.notes = data.get("notes", {})
+        self.constants = data.get("constants", {}) \
+            if isinstance(data.get("constants", {}), dict) else {}
+        self.contexts = data.get("contexts", {}) \
+            if isinstance(data.get("contexts", {}), dict) else {}
+        self.context_name = data.get("context") or ""
+        if self.context_name not in self.contexts:
+            self.context_name = ""
+        self.pin_groups = data.get("pin_groups", {}) \
+            if isinstance(data.get("pin_groups", {}), dict) else {}
+        self.pin_group_filter = ""
         self.saved_inputs = data.get("inputs", {})
         self.rates_cache = data.get("rates")
         self.places = data.get("places", 4) \
@@ -2071,6 +2459,7 @@ class ConverterApp(ctk.CTk):
             text=f"Format: {self._format_label()}")
         self._save_state()
         self.build_pins()
+        self._refresh_context_button()
         self.build_panel()
         self.update_result()
         if win is not None:
@@ -3194,9 +3583,28 @@ class ConverterApp(ctk.CTk):
         if self.font_readout.cget("size") != size:
             self.font_readout.configure(size=size)
 
+    def _constants_map(self):
+        """My Constants as {name: float} for expression evaluation,
+        with the active home context's overrides applied on top.
+        Malformed entries are skipped, never fatal."""
+        out = {}
+        for name, entry in (self.constants or {}).items():
+            try:
+                out[name] = float(entry.get("value"))
+            except (AttributeError, TypeError, ValueError):
+                continue
+        for name, value in (self.contexts or {}).get(
+                self.context_name or "", {}).items():
+            try:
+                out[name] = float(value)
+            except (TypeError, ValueError):
+                continue
+        return out
+
     def _num_or_expr(self, raw):
         """Parse a number — or a small expression like 150*1.2 or 500/2,
-        evaluated with the quick bar's bounded evaluator."""
+        evaluated with the quick bar's bounded evaluator. My Constants
+        names (staff_disc, petg_nozzle…) resolve here too."""
         import math
         raw = (raw or "").strip()
         if not raw:
@@ -3208,11 +3616,15 @@ class ConverterApp(ctk.CTk):
             return value if math.isfinite(value) else None
         except ValueError:
             pass
-        if re.fullmatch(r"[\d\s.+\-*/%()^]+", raw) and \
+        constants = self._constants_map()
+        if constants and re.fullmatch(r"[A-Za-z_]\w*", raw):
+            return constants.get(raw)
+        if re.fullmatch(r"[\d\s.+\-*/%()^A-Za-z_]+", raw) and \
                 any(op in raw for op in "+-*/%^"):
             try:
                 value = float(self._eval_arith(
-                    ast.parse(raw.replace("^", "**"), mode="eval")))
+                    ast.parse(raw.replace("^", "**"), mode="eval"),
+                    constants))
                 return value if math.isfinite(value) else None
             except Exception:
                 return None
@@ -3926,27 +4338,51 @@ class ConverterApp(ctk.CTk):
             display = (f"{stone:g} st {pounds:g} lb = {kilos:,.4g} kg")
             return (display, ("jump-convert", "Mass", kilos,
                               "kilograms", "pounds"))
+        # My Constants: a bare name answers with its value, and names
+        # work inside arithmetic too (the quick bar lowercases its
+        # input, so match and evaluate against lowered names)
+        lowered = {name.lower(): (name, value) for name, value
+                   in self._constants_map().items()}
+        if text in lowered:
+            original, value = lowered[text]
+            note = ""
+            entry = self.constants.get(original)
+            if isinstance(entry, dict):
+                note = entry.get("note") or ""
+            display = f"{original} = {value:,.6g}"
+            if note:
+                display += f"  ({note})"
+            return (display, ("info", None))
         arith = text.replace("^", "**")
-        if re.fullmatch(r"[\d\s.+\-*/%()]+", arith) and \
+        if re.fullmatch(r"[\d\s.+\-*/%()a-z_]+", arith) and \
                 any(op in arith for op in "+-*/%"):
             try:
-                value = self._eval_arith(ast.parse(arith, mode="eval"))
+                value = self._eval_arith(
+                    ast.parse(arith, mode="eval"),
+                    {name: value for name, (_orig, value)
+                     in lowered.items()})
                 return (f"{text} = {value:,.6g}", ("info", None))
             except Exception:
                 return None
         return None
 
     @staticmethod
-    def _eval_arith(tree):
+    def _eval_arith(tree, names=None):
         """Evaluate a + - * / % ** expression tree node by node. eval()
         on a whitelisted tree still hangs on 9**9**9 (a giant int), so
-        powers are bounded: |exponent| <= 64 and |base| <= 1e6."""
+        powers are bounded: |exponent| <= 64 and |base| <= 1e6. Bare
+        names resolve only against the supplied My Constants map —
+        nothing else is reachable."""
         def walk(node):
             if isinstance(node, ast.Expression):
                 return walk(node.body)
             if isinstance(node, ast.Constant) and \
                     isinstance(node.value, (int, float)):
                 return node.value
+            if isinstance(node, ast.Name):
+                if names and node.id in names:
+                    return names[node.id]
+                raise ValueError("unknown name")
             if isinstance(node, ast.UnaryOp) and \
                     isinstance(node.op, (ast.USub, ast.UAdd)):
                 value = walk(node.operand)

@@ -2,7 +2,7 @@
 
 A converter and calculator app that started life in 2022 as metres/feet and
 kilograms/stone. A sidebar of colour-coded mode pills switches between
-nine books — 124 tools in all:
+nine books — 136 tools in all:
 
 **Engineering** — the unit converter:
 
@@ -29,20 +29,31 @@ nine books — 124 tools in all:
 - **Classic pairs** — metres ↔ feet/inches, kilograms ↔ stone/pounds
 
 **Body** — BMI, BMR, TDEE & calories, body fat (US Navy), ideal weight,
-macros, protein, water intake, one-rep max, weight change, sleep cycles.
+macros, protein, water intake, one-rep max, weight change, sleep cycles,
+weight-loss trajectory (projected target date from a weekly rate, or
+back-solve your true TDEE from recent intake and weigh-ins).
 
 **Money** — live currency converter (rates from open.er-api.com, cached
 for offline use, optional custom rate, major-currency table), compound
-interest (with an optional inflation rate and a real-terms balance),
-savings goal, salary converter, percentage, tip & split,
-discount & VAT, loan payment, mortgage, VAT add/remove, unit price (with
+interest (with an optional inflation rate and a real-terms balance,
+plus optional portfolio pie weights splitting the monthly contribution
+and the end balance), savings goal, salary converter, percentage,
+tip & split, discount & VAT (a second discount stacks in sequence —
+promos plus staff discount), loan payment, mortgage, VAT add/remove,
+unit price (with
 two-pack comparison), ROI, pay rise, CAGR, rule of 72, inflation, UK
 take-home pay (2025/26 tax — England/Wales/NI or Scottish bands — NI,
 pension, student loan including Plan 5, and an optional bonus with its
 marginal rate; with a where-it-goes chart), student loan projector
 (year-by-year balance, total repaid and write-off for every plan),
 stamp duty, break-even, credit card payoff (with
-balance curve), mortgage overpayment, emergency fund, net worth.
+balance curve), mortgage overpayment, emergency fund, net worth,
+graduate offer comparator (two offers through the same 2025/26
+engine — net pay, pension, commute, sign-on, 3-year gap), club
+treasurer splitter (invoice split with rookie discounts, subsidy,
+buffer and round-up fees), journey cost (fuel against the HMRC
+45p/mile benchmark and the train), bill settler (paste who paid what,
+get the fewest settling transfers).
 Mortgage, loan and compound interest have a year-by-year Schedule
 viewer, and any result can be snapshotted to compare against tweaks.
 
@@ -50,16 +61,19 @@ viewer, and any result can be snapshotted to compare against tweaks.
 days), age calculator, time zone converter. On Windows, install the
 tzdata package (`py -m pip install tzdata`) for daylight-saving rules.
 
-**Sport** — race predictor (Riegel), race splits, VO2 max, heart rate
-zones, calories burned, Elo rating, NFL passer rating, fantasy points,
-steps, pace, barbell plate loader.
+**Sport** — race predictor (Riegel), race splits (even or
+negative-split pacing; per-km splits for 5K), VO2 max, heart rate
+zones, calories burned, Elo rating, NFL passer rating, fantasy points
+(kickers included), kicking & punting (launch speed, angle and apex
+from distance and hang time), steps, pace, barbell plate loader.
 
 **Kitchen** — grams to cups (per-ingredient densities), oven temperatures
 (°C / °F / Gas Mark), recipe scaler (paste the whole ingredient list;
 scale by a multiplier or by round/rectangular pan size), roast timer
 (per-cut timings, core temperatures, and the put-it-in time worked back
 from when you want to serve), rice & pasta yields, baker's percentages,
-air fryer converter.
+air fryer converter (extra items timed to finish together), meal-prep
+splitter (batch ingredients to per-portion calories, protein and cost).
 
 **Maths** — statistics for a list of numbers (mode, quartiles, both
 standard deviations, standard error, 95% confidence interval, IQR
@@ -76,7 +90,9 @@ and filament length/spool for 3D prints, resistor colour codes (reader
 and finder, with a drawn resistor), square footage, paint calculator,
 concrete calculator, battery runtime, wire gauge (AWG), 3D print job
 cost (now with failure-rate and printer depreciation costs, and seven
-filament materials), fuel economy, E-steps calibration, RC filter cutoff, capacitor
+filament materials), fuel economy, E-steps calibration (Marlin E-steps
+or Klipper rotation_distance, plus a wall-thickness flow check),
+RC filter cutoff, capacitor
 code reader, 555 timer, tile & flooring estimator, board feet, ISO
 metric thread & tap drill (tap drill, minor/pitch diameters, tensile
 stress area, ISO 273 clearance holes, heat-set insert and self-tap
@@ -84,7 +100,14 @@ pilot holes), bolt torque & preload (proof loads for classes 4.6–12.9
 and A2-70), gear ratio, volumetric flow (extrusion rate and the speed a
 hotend can feed), stress & safety factor (against yield, for common
 materials) and beam bending & deflection (simply supported and
-cantilever beams, point or uniform loads, with a deflection curve).
+cantilever beams, point or uniform loads, with a deflection curve),
+Brayton cycle (cold-air-standard gas turbine: efficiency, component
+temperatures, back-work ratio, power), compressible flow (isentropic
+ratios and normal shock from Mach or P/P0), heat exchanger (LMTD and
+ε-NTU side by side), flue gas & FGR (methane combustion with a solved
+recycle balance — dry CO₂/O₂ and the diluted oxidiser O₂), input
+shaper & PA (Klipper max-accel estimates and pressure-advance tower
+maths).
 
 **Dev** — colour converter (hex / RGB / HSL, with live swatch and WCAG
 contrast ratios), Unix timestamp converter, bitwise operations,
@@ -111,7 +134,8 @@ the Details setting (Ctrl+D) can force them on or off at any size.
 and modes), or answers directly: type "75 kg in lb", "-10 c in f",
 "1200 gbp to usd", "20% of 85" or "2^10" and the answer appears at the
 top; Enter jumps to the full calculator with the values filled in, or
-copies a plain answer. It also takes a tool name plus positional
+copies a plain answer. A My Constants name answers with its value, and
+names work inside arithmetic too. It also takes a tool name plus positional
 numbers — "bmi 85 175", "ohm 12 0.5", "esteps 93 100 97.5" — and
 answers inline; Enter opens the tool with those values filled in.
 Arrow keys move through the results.
@@ -123,8 +147,16 @@ export as CSV.
 
 **Scratchpad** — Ctrl+W opens a multi-line scratchpad: one calculation
 per line, variables (`d = 12 mm`), `ans` for the last answer, and unit
-conversions ("12 mm in m") alongside plain arithmetic. The text is kept
-in the state file.
+conversions ("12 mm in m") alongside plain arithmetic. My Constants
+are seeded as variables. The text is kept in the state file.
+
+**My Constants & contexts** — Settings → My Constants names your own
+numbers (petg_nozzle = 240, staff_disc = 15…) — use the name in any
+field expression, the quick bar or the scratchpad. The ⌂ pill in the
+sidebar switches between home contexts (Liverpool / Sheffield) whose
+values override the base constants; switching never rewrites fields
+you have already typed. Pasting a value with a unit into a field
+converts it automatically — "12.5 bar" into a (kPa) field becomes 1250.
 
 **Notes & custom tools** — every calculator has a "My note" field under
 its form (your E-steps value, a project's numbers), saved per tool in
@@ -139,7 +171,8 @@ mode, calculator and inputs you last used. State lives in
 `converter_state.json` next to the app.
 
 **Pins** — the Pin button pins the current calculator to the top of the
-sidebar. Key inputs (interest rates, years, body weight…) have what-if
+sidebar. Right-click a pin to file it into a group (up to four — Uni,
+Club, Home…) and filter the list with the segmented control. Key inputs (interest rates, years, body weight…) have what-if
 sliders under them, and most calculators show their formula with your
 numbers substituted in, under the result.
 
@@ -149,7 +182,8 @@ straight into a field of another calculator (BMI's weight into Macros,
 a salary into Take-Home Pay…).
 
 **Settings (⚙ in the sidebar, or Ctrl+,)** — My Profile stores your
-weight, height, age and sex and prefills the Body calculators. Theme
+weight, height, age and sex and prefills the Body calculators. My
+Constants and home contexts live there too (see above). Theme
 switches dark/light/system, Units picks metric- or imperial-first
 defaults for Engineering, Start in chooses the mode the app opens in,
 plus UI zoom, always-on-top (Ctrl+T) and backup export/import. Modes
