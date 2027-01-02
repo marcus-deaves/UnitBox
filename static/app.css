@@ -891,6 +891,43 @@ form.deck #swap-btn {
 }
 .bt-bar { position: absolute; left: 0; right: 0; bottom: 0; height: 2px; }
 
+/* Wide screens: the bench leaves the top of the page and becomes a
+   sticky rail down the left side; the rack keeps the main column.
+   Below 1280px (and whenever the bench is hidden — searching or
+   empty) the layout is the original single column. */
+@media (min-width: 1280px) {
+  #home-view {
+    max-width: 1240px;
+    display: grid;
+    grid-template-columns: 264px minmax(0, 1fr);
+    grid-template-rows: auto auto auto 1fr;
+    column-gap: 32px;
+    align-items: start;
+  }
+  #home-view > * { grid-column: 2; }
+  #home-view > #bench-section {
+    grid-column: 1;
+    grid-row: 1 / -1;
+    position: sticky;
+    top: 214px;
+    align-self: start;
+    min-width: 0;
+  }
+  #home-view > #bench-section #bench-strip {
+    flex-direction: column;
+    overflow: visible;
+    padding: 2px;
+  }
+  #home-view > #bench-section .bench-tile {
+    width: 100%;
+    max-width: none;
+  }
+  #home-view:has(> #bench-section[hidden]) {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  #home-view:has(> #bench-section[hidden]) > * { grid-column: 1; }
+}
+
 /* profile editor (Settings) */
 .profile-grid {
   display: grid; grid-template-columns: 1fr 1fr; gap: 4px 14px;
