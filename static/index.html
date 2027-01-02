@@ -1,0 +1,164 @@
+<!DOCTYPE html>
+<html lang="en-GB">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>UnitBox</title>
+<meta name="description" content="UnitBox — 125 converters and calculators, on your Pi.">
+<meta name="theme-color" content="#161618">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="UnitBox">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<link rel="icon" type="image/png" href="/icon-192.png">
+<link rel="stylesheet" href="/app.css">
+</head>
+<body>
+<header id="topbar">
+  <div class="topbar-row">
+    <button id="back-btn" class="back-btn" hidden aria-label="Back to all tools">‹&nbsp;Back</button>
+    <h1 id="app-title">UnitBox</h1>
+    <div class="topbar-actions">
+      <button id="settings-btn" class="icon-btn" aria-label="Settings"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><line x1="3" y1="6" x2="21" y2="6"/><circle cx="15" cy="6" r="2.4" fill="#1d1d20"/><line x1="3" y1="12" x2="21" y2="12"/><circle cx="7" cy="12" r="2.4" fill="#1d1d20"/><line x1="3" y1="18" x2="21" y2="18"/><circle cx="17" cy="18" r="2.4" fill="#1d1d20"/></svg></button>
+      <button id="history-btn" class="icon-btn" aria-label="History"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="1 4 1 10 7 10"/><path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10"/></svg></button>
+    </div>
+  </div>
+  <div id="search-row" class="search-row">
+    <input id="search" type="search" placeholder="Search 125 tools…" autocomplete="off">
+  </div>
+  <nav id="mode-nav" class="mode-nav" aria-label="Jump to a section"></nav>
+</header>
+
+<main id="home-view">
+  <p id="search-meta" class="search-meta" hidden></p>
+  <section id="bench-section" hidden>
+    <h2 class="section-title">On the bench</h2>
+    <div id="bench-strip"></div>
+  </section>
+  <div id="signal-bar" role="group" aria-label="Filter by tool type">
+    <button class="sig-btn on" data-sig="all">All · 125</button>
+    <button class="sig-btn" data-sig="deck">⇄ Decks · 20</button>
+    <button class="sig-btn" data-sig="chart">∿ Charts · 30</button>
+    <button class="sig-btn" data-sig="calc">ƒx Calc · 75</button>
+  </div>
+  <section id="pins-section" hidden>
+    <h2 class="section-title">Pinned</h2>
+    <div id="pins-list" class="tool-list"></div>
+  </section>
+  <div id="modes"><p id="home-loading" class="no-results">Loading 125 tools…</p></div>
+</main>
+
+<main id="tool-view" hidden>
+  <div class="tool-head">
+    <div>
+      <div id="tool-mode" class="tool-mode"></div>
+      <h2 id="tool-name"></h2>
+    </div>
+    <div class="tool-head-btns">
+      <button id="save-btn" class="pill-btn" aria-label="Save these values">Save</button>
+      <button id="pin-btn" class="pill-btn" aria-label="Pin this tool">☆ Pin</button>
+    </div>
+  </div>
+  <p id="tool-about" class="about"></p>
+  <button id="about-toggle" class="about-toggle" hidden>Show more</button>
+  <div class="tool-layout">
+    <form id="tool-form" autocomplete="off"></form>
+    <div class="tool-side">
+      <section id="result-card" class="is-empty">
+        <div id="result-headline">—</div>
+        <div id="result-unit"></div>
+        <p id="result-note"></p>
+      </section>
+      <section id="chart-card" hidden>
+        <div id="chart"></div>
+      </section>
+      <div id="currency-actions" hidden>
+        <button id="rates-refresh" class="pill-btn">Refresh rates</button>
+        <span id="rates-status"></span>
+      </div>
+    </div>
+    <section id="breakdown-card" hidden>
+      <h3 id="breakdown-title">Breakdown</h3>
+      <div id="breakdown"></div>
+    </section>
+  </div>
+</main>
+
+<main id="history-view" hidden>
+  <div class="view-head">
+    <h2 class="section-title">History</h2>
+    <button id="history-clear" class="pill-btn" hidden>Clear history</button>
+  </div>
+  <div id="history-list"></div>
+  <p id="history-empty" class="about" hidden>Nothing yet — results you calculate land here, same as the desktop app.</p>
+</main>
+
+<main id="settings-view" hidden>
+  <section class="settings-block">
+    <h2 class="section-title">Number format</h2>
+    <div class="settings-row">
+      <span>Decimal places</span>
+      <span class="stepper">
+        <button id="places-minus" aria-label="Fewer places">−</button>
+        <span id="places-value">4</span>
+        <button id="places-plus" aria-label="More places">+</button>
+      </span>
+    </div>
+    <div class="settings-row">
+      <span>Format</span>
+      <span class="seg" role="group" aria-label="Number format">
+        <button data-fmt="fixed">Fixed</button>
+        <button data-fmt="sci">Sci</button>
+        <button data-fmt="si">SI</button>
+      </span>
+    </div>
+    <p class="settings-note">Same settings as the desktop app — they share one state file.</p>
+  </section>
+  <section class="settings-block">
+    <h2 class="section-title">Your data</h2>
+    <div class="settings-row">
+      <span>History</span>
+      <span class="settings-actions">
+        <span id="settings-history-count" class="settings-count"></span>
+        <button id="settings-history-open" class="pill-btn">Open</button>
+        <button id="settings-history-clear" class="pill-btn">Clear</button>
+      </span>
+    </div>
+    <div class="settings-row">
+      <span>Pinned tools</span>
+      <span id="settings-pins-count" class="settings-count"></span>
+    </div>
+    <div id="settings-pins"></div>
+    <div class="settings-row" id="units-pref-row" hidden>
+      <span>Units preference</span>
+      <span id="units-pref-value" class="settings-count"></span>
+    </div>
+    <p class="settings-note"><span id="settings-tools-count"></span> tools, one shared state file with the desktop app — pins, history and settings stay in sync between them.</p>
+  </section>
+  <section class="settings-block" id="profile-block">
+    <h2 class="section-title">Profile</h2>
+    <div class="profile-grid">
+      <div class="field"><label for="prof-sex">Sex</label>
+        <select id="prof-sex"><option value="">Not set</option><option>Male</option><option>Female</option></select></div>
+      <div class="field"><label for="prof-weight">Weight (kg)</label>
+        <input id="prof-weight" type="text" inputmode="decimal"></div>
+      <div class="field"><label for="prof-height">Height (cm)</label>
+        <input id="prof-height" type="text" inputmode="decimal"></div>
+      <div class="field"><label for="prof-age">Age</label>
+        <input id="prof-age" type="text" inputmode="numeric"></div>
+    </div>
+    <button id="prof-save" class="pill-btn" type="button">Save profile</button>
+    <p class="settings-note">Prefills the Body tools — BMI, BMR &amp; TDEE, Ideal Weight — until you've run them; a tool's own saved inputs always win. Shared with the desktop app.</p>
+  </section>
+  <section class="settings-block" id="places-block" hidden>
+    <h2 class="section-title">Saved places</h2>
+    <div id="places-list"></div>
+    <p class="settings-note">Home contexts from the desktop app: named sets of constant overrides that apply to expressions while a place is active. Removing a place deletes it from the shared state file.</p>
+  </section>
+</main>
+
+<script src="/app.js"></script>
+</body>
+</html>

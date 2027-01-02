@@ -1,0 +1,15 @@
+[Unit]
+Description=UnitBox web app
+After=network.target
+Wants=network.target
+
+[Service]
+Type=simple
+User=pi
+WorkingDirectory=/home/pi/unitbox-web
+ExecStart=/usr/bin/python3 /home/pi/unitbox-web/app.py --port 8321
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target
