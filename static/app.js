@@ -1039,6 +1039,7 @@ function renderResult(result) {
     chartCard.hidden = true;
     $("#chart").innerHTML = "";
   }
+  updateStick();
 }
 
 /* ------------------------------------------------------------ charts */
@@ -1387,6 +1388,18 @@ let ecInstance = null;
 
 function disposeEc() {
   if (ecInstance) { ecInstance.dispose(); ecInstance = null; }
+}
+
+/* The desktop side column sticks only while it's shorter than the
+   form — see the .no-stick rule in app.css. Re-evaluated after
+   every render (a chart appearing changes the column's height)
+   and on resize (its max-height tracks the viewport). */
+function updateStick() {
+  const side = document.querySelector(".tool-side");
+  const form = $("#tool-form");
+  if (!side || !form) return;
+  side.classList.toggle("no-stick",
+    side.offsetHeight >= form.offsetHeight - 4);
 }
 
 const EC_FONT = "'JetBrains Mono', ui-monospace, monospace";
@@ -1775,7 +1788,10 @@ function renderPlaces() {
 }
 
 /* ------------------------------------------------------------ wiring */
-window.addEventListener("resize", () => { if (ecInstance) ecInstance.resize(); });
+window.addEventListener("resize", () => {
+  if (ecInstance) ecInstance.resize();
+  updateStick();
+});
 
 /* After a rates refresh, rebuild the deck's From/To currency
    dropdowns in place (keeping the current selections) so newly

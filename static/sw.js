@@ -8,7 +8,7 @@
    cache, refresh in the background for next time. Only successful
    same-origin GET responses are ever cached, so a transient error
    during a server restart can't poison the shell. */
-const CACHE = "unitbox-shell-v18";
+const CACHE = "unitbox-shell-v19";
 const SHELL = ["/", "/index.html", "/app.css", "/app.js",
                "/manifest.webmanifest", "/icon-192.png",
                "/vendor/echarts.min.js", "/vendor/lucide.min.js",

@@ -387,6 +387,18 @@ select {
   .tool-layout { grid-template-columns: minmax(0, 1fr) 350px; }
 }
 
+/* Sticking is only safe while the side column is SHORTER than the
+   form: a sticky grid item that fills its row gets displaced past
+   the row's bottom edge when it sticks, painting over the
+   full-width breakdown below (measured: 31px at 150px scroll,
+   growing with scroll depth). app.js toggles .no-stick whenever
+   the column is at least as tall as the form. */
+.tool-side.no-stick {
+  position: static;
+  max-height: none;
+  overflow: visible;
+}
+
 /* Very wide: give the tool page — and its chart — real room.
    Kicks in at 1000px, not 1100px: real browser windows in the
    1000–1100 range were stuck with the narrow side column and a
