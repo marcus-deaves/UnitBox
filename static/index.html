@@ -13,16 +13,17 @@
 <link rel="manifest" href="/manifest.webmanifest">
 <link rel="apple-touch-icon" href="/apple-touch-icon.png">
 <link rel="icon" type="image/png" href="/icon-192.png">
+<link rel="stylesheet" href="/fonts/fonts.css">
 <link rel="stylesheet" href="/app.css">
 </head>
 <body>
 <header id="topbar">
   <div class="topbar-row">
-    <button id="back-btn" class="back-btn" hidden aria-label="Back to all tools">‹&nbsp;Back</button>
+    <button id="back-btn" class="back-btn" hidden aria-label="Back to all tools"><i data-lucide="chevron-left"></i>Back</button>
     <h1 id="app-title">UnitBox</h1>
     <div class="topbar-actions">
-      <button id="settings-btn" class="icon-btn" aria-label="Settings"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><line x1="3" y1="6" x2="21" y2="6"/><circle cx="15" cy="6" r="2.4" fill="#1d1d20"/><line x1="3" y1="12" x2="21" y2="12"/><circle cx="7" cy="12" r="2.4" fill="#1d1d20"/><line x1="3" y1="18" x2="21" y2="18"/><circle cx="17" cy="18" r="2.4" fill="#1d1d20"/></svg></button>
-      <button id="history-btn" class="icon-btn" aria-label="History"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="1 4 1 10 7 10"/><path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10"/></svg></button>
+      <button id="settings-btn" class="icon-btn" aria-label="Settings"><i data-lucide="sliders-horizontal"></i></button>
+      <button id="history-btn" class="icon-btn" aria-label="History"><i data-lucide="history"></i></button>
     </div>
   </div>
   <div id="search-row" class="search-row">
@@ -39,9 +40,9 @@
   </section>
   <div id="signal-bar" role="group" aria-label="Filter by tool type">
     <button class="sig-btn on" data-sig="all">All · 125</button>
-    <button class="sig-btn" data-sig="deck">⇄ Decks · 20</button>
-    <button class="sig-btn" data-sig="chart">∿ Charts · 30</button>
-    <button class="sig-btn" data-sig="calc">ƒx Calc · 75</button>
+    <button class="sig-btn" data-sig="deck"><i data-lucide="arrow-left-right"></i> Decks · 20</button>
+    <button class="sig-btn" data-sig="chart"><i data-lucide="chart-line"></i> Charts · 30</button>
+    <button class="sig-btn" data-sig="calc"><i data-lucide="calculator"></i> Calc · 75</button>
   </div>
   <section id="pins-section" hidden>
     <h2 class="section-title">Pinned</h2>
@@ -75,7 +76,7 @@
         <div id="chart"></div>
       </section>
       <div id="currency-actions" hidden>
-        <button id="rates-refresh" class="pill-btn">Refresh rates</button>
+        <button id="rates-refresh" class="pill-btn"><i data-lucide="refresh-cw"></i> Refresh rates</button>
         <span id="rates-status"></span>
       </div>
     </div>
@@ -159,6 +160,8 @@
   </section>
 </main>
 
+<script src="/vendor/echarts.min.js"></script>
+<script src="/vendor/lucide.min.js"></script>
 <script src="/app.js"></script>
 </body>
 </html>

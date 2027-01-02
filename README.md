@@ -78,6 +78,15 @@ loaded exactly as on the desktop.
   from the Qt tree (plus `converter_gui.pyw`, the test shim)
 - `static/` — the page, styles, app script, service worker,
   manifest and icons
+- `static/vendor/` — vendored libraries, served locally (no
+  CDN, no build step): ECharts 5.6 (line/bar/stack charts, with
+  the hand-drawn SVG renderers kept as fallback; gauge,
+  resistor and swatch stay SVG) and Lucide 0.469 (UI icons)
+- `static/fonts/` — self-hosted variable fonts: Space Grotesk
+  (display type) and JetBrains Mono (readouts). The woff2
+  binaries live on the server and in the workspace but not in
+  git (the connector push is text-only); re-download them from
+  Google Fonts if ever lost
 - `make_icons.py` — regenerates the icons (stdlib only)
 - `tests/` — the engine regression suite:
   `python3 -m pytest tests/ -q` → 104 passed

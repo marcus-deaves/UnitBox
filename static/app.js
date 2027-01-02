@@ -172,6 +172,15 @@ const TOOL_GLYPHS = {
 };
 const glyphKind = (g) => g === "⇄" ? "deck" : g === "ƒx" ? "calc" : "chart";
 
+const KIND_ICON = { deck: "arrow-left-right", calc: "calculator",
+                    chart: "chart-line" };
+
+/* Lucide replaces <i data-lucide> placeholders with SVG in place;
+   dynamic renders call this afterwards so their icons appear. */
+function refreshIcons() {
+  if (window.lucide) lucide.createIcons();
+}
+
 /* Search aliases: unit/problem words people actually type, mapped
    to the tools they mean. Terms match exactly, or by prefix once
    the needle is 3+ characters. */
@@ -198,6 +207,15 @@ let benchTiles = [];       // memory-strip tiles, in display order
 
 /* ------------------------------------------------------------ views */
 function show(which) {
+  if (document.startViewTransition &&
+      !window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+    document.startViewTransition(() => showNow(which));
+    return;
+  }
+  showNow(which);
+}
+
+function showNow(which) {
   view = which;
   document.body.dataset.view = which;
   if (which !== "tool")
@@ -263,7 +281,7 @@ function toolRow(mode, item) {
     <span class="name">${esc(item)}${last
       ? `<span class="last-val">${esc(trunc(last.summary || "", 44))}</span>` : ""}</span>
     ${pinned ? '<span class="pin-star">★</span>' : ""}
-    <span class="glyph">${TOOL_GLYPHS[`${mode}:${item}`] || "ƒx"}</span>
+    <span class="glyph"><i data-lucide="${KIND_ICON[glyphKind(TOOL_GLYPHS[`${mode}:${item}`] || "ƒx")]}"></i></span>
     <span class="chev">›</span></button>`;
 }
 
@@ -353,6 +371,7 @@ function renderHome(filter = "") {
     modesEl.innerHTML = modeBlock(mode, META.items[mode], "");
   }
   modesEl.querySelectorAll(".tool-row").forEach(bindRow);
+  refreshIcons();
 }
 
 /* ------------------------------------------------------ bench strip */
@@ -904,7 +923,10 @@ function renderResult(result) {
          <span class="bvalue">${esc(row.value)}</span></div>`).join("");
   }
   const chartCard = $("#chart-card");
-  if (result.chart) {
+  disposeEc();
+  if (result.chart && mountChart(result.chart, META.accents[current.mode])) {
+    chartCard.hidden = false;
+  } else if (result.chart) {
     const svg = renderChart(result.chart, META.accents[current.mode]);
     chartCard.hidden = !svg;
     $("#chart").innerHTML = svg || "";
@@ -1247,6 +1269,232 @@ function svgSwatch(chart) {
   return s + "</svg>";
 }
 
+/* ------------------------------------------------------- echarts */
+/* Line, bar and stack charts render through ECharts (vendored,
+   static/vendor/) for animation, crosshair tooltips and proper
+   legends. Gauge, resistor and swatch stay hand-drawn SVG — they
+   are diagrams, not data charts — and every ECharts type falls
+   back to its SVG renderer if the library failed to load. */
+let ecInstance = null;
+
+function disposeEc() {
+  if (ecInstance) { ecInstance.dispose(); ecInstance = null; }
+}
+
+const EC_FONT = "'JetBrains Mono', ui-monospace, monospace";
+const ecAxisLabel = { color: PAL.SECONDARY, fontFamily: EC_FONT, fontSize: 11 };
+
+function mountChart(chart, accent) {
+  if (!window.echarts || !["line", "bars", "stack"].includes(chart.type))
+    return false;
+  const h = chart.type === "line" ? 300 : chart.type === "bars" ? 230 : 56;
+  $("#chart").innerHTML = `<div class="ec-chart" style="height:${h}px"></div>` +
+    (chart.type === "stack" ? stackLegendHtml(chart) : "");
+  ecInstance = echarts.init($("#chart .ec-chart"), null,
+    { renderer: "canvas" });
+  ecInstance.setOption(chart.type === "line" ? ecLine(chart, accent)
+    : chart.type === "bars" ? ecBars(chart, accent) : ecStack(chart));
+  return true;
+}
+
+function stackLegendHtml(chart) {
+  const total = chart.segments.reduce((a, [, v]) => a + v, 0);
+  return `<div class="stack-legend">` + chart.segments.map(
+    ([label, value, colour]) => {
+      const share = value / total * 100;
+      return `<div class="stack-legend-row"><span class="stack-legend-dot" style="background:${colour}"></span><span class="sl-label">${esc(label)}</span><span class="sl-value">${esc(chart.unit || "")}${Math.round(value).toLocaleString("en-GB")} · ${share.toFixed(0)}%</span></div>`;
+    }).join("") + `</div>`;
+}
+
+function ecLine(chart, accent) {
+  const allX = [], allY = [];
+  for (const s2 of chart.series)
+    for (const [px, py] of s2.points) { allX.push(px); allY.push(py); }
+  const xMin = Math.min(...allX), xMax = Math.max(...allX);
+  const xSpan = (xMax - xMin) || 1;
+  if (chart.hline) allY.push(chart.hline[0]);
+  const dataHi = Math.max(...allY);
+  let dataLo = Math.min(...allY);
+  const span = dataHi - dataLo;
+  if (span > 0 && dataLo > 0) {
+    const hugsFloor = chart.series.some((s2) => {
+      const pts = s2.points || [];
+      if (pts.length < 2) return false;
+      const near = pts.filter(([, py]) => py - dataLo <= span * 0.05).length;
+      return near * 2 >= pts.length;
+    });
+    if (hugsFloor)
+      dataLo = dataLo <= span * 1.5 ? 0 : dataLo - niceStep(span / 5);
+  }
+  const t = niceTicks(dataLo, dataHi, 5);
+  let lo = t.lo, hi = t.hi;
+  if (hi - dataHi < t.step) hi = cleanNum(hi + t.step);
+  if (lo !== 0 && dataLo - lo < t.step) lo = cleanNum(lo - t.step);
+  let yBot = lo - t.step / 2, yTop = hi + t.step / 2;
+  if (dataLo >= 0 && yBot < 0) yBot = 0;
+  if (dataHi <= 0 && yTop > 0) yTop = 0;
+  const yFmt = axisFormatter(chart.format || chart.y_format, chart.unit,
+    Math.max(Math.abs(lo), Math.abs(hi)), t.step);
+  const xStep = niceStep(xSpan / 5);
+  const xFmt = axisFormatter(chart.x_format || null, "",
+    Math.max(Math.abs(xMin), Math.abs(xMax)), xStep);
+  const used = new Set();
+  const seriesColour = (s2) => {
+    let colour = s2.color === "accent" ? accent : s2.color;
+    if (!colour || used.has(colour))
+      colour = SERIES_SPARE.find((c) => !used.has(c)) || colour;
+    used.add(colour);
+    return colour;
+  };
+  const labelled = chart.series.filter((s2) => s2.label);
+  const series = chart.series.map((s2, i) => {
+    const base = {
+      name: s2.label || "",
+      data: s2.points,
+      color: seriesColour(s2),
+      emphasis: { focus: "series" },
+    };
+    if (s2.style === "scatter")
+      return { ...base, type: "scatter", symbolSize: 7 };
+    const line = {
+      ...base, type: "line", showSymbol: false, symbol: "circle",
+      symbolSize: 6, lineStyle: { width: 2.4 },
+      ...(s2.dashed ? { lineStyle: { width: 2.4, type: "dashed" } } : {}),
+    };
+    if (i === 0 && chart.hline)
+      line.markLine = {
+        silent: true, symbol: "none",
+        lineStyle: { color: "#ff453a", type: "dashed", width: 1.4 },
+        label: { show: true, formatter: chart.hline[1], color: "#ff453a",
+                 fontFamily: EC_FONT, fontSize: 11, position: "insideStartTop" },
+        data: [{ yAxis: chart.hline[0] }],
+      };
+    return line;
+  });
+  return {
+    animationDuration: 500,
+    textStyle: { fontFamily: EC_FONT },
+    grid: { left: 6, right: 12, top: labelled.length ? 32 : 14,
+            bottom: 4, containLabel: true },
+    legend: labelled.length ? {
+      data: labelled.map((s2) => s2.label), top: 0, left: 0,
+      textStyle: { color: PAL.SECONDARY, fontFamily: EC_FONT, fontSize: 11 },
+      icon: "roundRect", itemWidth: 14, itemHeight: 4, itemGap: 14,
+    } : undefined,
+    tooltip: {
+      trigger: "axis",
+      backgroundColor: "#1d1d20", borderColor: "#2e3038",
+      textStyle: { color: PAL.TEXT, fontFamily: EC_FONT, fontSize: 12 },
+      axisPointer: { lineStyle: { color: PAL.FAINT } },
+      formatter: (params) => {
+        const head = xFmt(params[0].value[0]);
+        const rows = params.map((p) =>
+          `${p.marker} ${p.seriesName ? esc(p.seriesName) + ": " : ""}${chartValue(chart, p.value[1])}`);
+        return [head, ...rows].join("<br/>");
+      },
+    },
+    xAxis: {
+      type: "value", min: xMin - xSpan * 0.02, max: xMax + xSpan * 0.02,
+      axisLabel: { ...ecAxisLabel, formatter: xFmt },
+      splitLine: { show: false }, axisLine: { show: false },
+      axisTick: { show: false },
+      name: chart.x_unit || undefined, nameLocation: "middle",
+      nameGap: 24,
+      nameTextStyle: { color: PAL.FAINT, fontFamily: EC_FONT, fontSize: 11 },
+    },
+    yAxis: {
+      type: "value", min: yBot, max: yTop,
+      axisLabel: { ...ecAxisLabel, formatter: yFmt },
+      splitLine: { lineStyle: { color: "rgba(255,255,255,0.07)" } },
+    },
+    series,
+  };
+}
+
+function ecBars(chart, accent) {
+  const slot = 360 / chart.items.length;
+  const maxChars = Math.max(4, Math.floor((slot - 8) / 6.5));
+  return {
+    animationDuration: 500,
+    textStyle: { fontFamily: EC_FONT },
+    grid: { left: 6, right: 8, top: 26, bottom: 4, containLabel: true },
+    tooltip: {
+      trigger: "item",
+      backgroundColor: "#1d1d20", borderColor: "#2e3038",
+      textStyle: { color: PAL.TEXT, fontFamily: EC_FONT, fontSize: 12 },
+      formatter: (p) => `${esc(chart.items[p.dataIndex][0])}<br/>${chartValue(chart, p.value)}`,
+    },
+    xAxis: {
+      type: "category",
+      data: chart.items.map((i) => i[0]),
+      axisLabel: { ...ecAxisLabel, interval: 0,
+        formatter: (name) => trunc(String(name), maxChars) },
+      axisLine: { lineStyle: { color: "rgba(255,255,255,0.14)" } },
+      axisTick: { show: false },
+    },
+    yAxis: {
+      type: "value",
+      axisLabel: { ...ecAxisLabel, formatter: (v) => chartValue(chart, v) },
+      splitLine: { lineStyle: { color: "rgba(255,255,255,0.07)" } },
+    },
+    series: [{
+      type: "bar", barWidth: "58%",
+      data: chart.items.map(([, value, color]) => ({
+        value,
+        itemStyle: {
+          color: color === "accent" ? accent : color,
+          borderRadius: value >= 0 ? [3, 3, 0, 0] : [0, 0, 3, 3],
+        },
+        label: { position: value >= 0 ? "top" : "bottom" },
+      })),
+      label: {
+        show: true, color: PAL.TEXT, fontFamily: EC_FONT,
+        fontSize: 12, fontWeight: "bold",
+        formatter: (p) => chartValue(chart, p.value),
+      },
+    }],
+  };
+}
+
+function ecStack(chart) {
+  const total = chart.segments.reduce((a, [, v]) => a + v, 0);
+  const last = chart.segments.length - 1;
+  return {
+    animationDuration: 500,
+    textStyle: { fontFamily: EC_FONT },
+    grid: { left: 2, right: 2, top: 2, bottom: 2 },
+    tooltip: {
+      trigger: "item",
+      backgroundColor: "#1d1d20", borderColor: "#2e3038",
+      textStyle: { color: PAL.TEXT, fontFamily: EC_FONT, fontSize: 12 },
+      formatter: (p) => {
+        const share = (p.value / total * 100).toFixed(0);
+        return `${esc(p.seriesName)}<br/>${esc(chart.unit || "")}${Math.round(p.value).toLocaleString("en-GB")} · ${share}%`;
+      },
+    },
+    xAxis: { type: "value", max: total, show: false },
+    yAxis: { type: "category", data: [""], show: false },
+    series: chart.segments.map(([label, value, colour], i) => {
+      const share = value / total;
+      return {
+        name: label, type: "bar", stack: "total", data: [value],
+        barWidth: 38,
+        itemStyle: {
+          color: colour,
+          borderRadius: i === 0 ? [8, 0, 0, 8]
+            : i === last ? [0, 8, 8, 0] : 0,
+        },
+        label: {
+          show: share >= 0.09, position: "inside",
+          color: onAccent(colour), fontFamily: EC_FONT, fontSize: 11,
+          lineHeight: 15,
+          formatter: () => `${label}\n${chart.unit || ""}${Math.round(value).toLocaleString("en-GB")} · ${(share * 100).toFixed(0)}%`,
+        },
+      };
+    }),
+  };
+}
+
 /* ------------------------------------------------------------ history */
 let lastHistory = [];
 
@@ -1404,10 +1652,13 @@ function renderPlaces() {
 }
 
 /* ------------------------------------------------------------ wiring */
+window.addEventListener("resize", () => { if (ecInstance) ecInstance.resize(); });
+
 async function init() {
   META = await api("/api/meta");
   renderHome();
   buildChips();
+  refreshIcons();
   renderSettings();
   show("home");
   $("#search").addEventListener("input", (e) => renderHome(e.target.value));

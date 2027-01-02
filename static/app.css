@@ -738,7 +738,7 @@ form.deck .deck-in input {
   background: #0a0b0d; border-color: #2a2c32;
   box-shadow: inset 0 2px 8px rgba(0, 0, 0, 0.55),
               inset 0 1px 0 rgba(255, 255, 255, 0.04);
-  font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  font-family: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace;
   font-variant-numeric: tabular-nums;
   font-size: clamp(24px, 6vw, 36px); font-weight: 600;
   padding: 12px 14px; min-height: 66px;
@@ -757,7 +757,7 @@ form.deck .deck-in input {
   letter-spacing: 0.12em; color: var(--faint);
 }
 .deck-out-value {
-  font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  font-family: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace;
   font-variant-numeric: tabular-nums;
   font-size: clamp(24px, 6vw, 36px); font-weight: 600;
   overflow-wrap: anywhere; line-height: 1.15;
@@ -804,7 +804,7 @@ form.deck #swap-btn {
   border-radius: 999px; padding: 1px 7px; flex: none;
 }
 .uc-value {
-  font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  font-family: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace;
   font-variant-numeric: tabular-nums;
   font-size: 16px; font-weight: 600; overflow-wrap: anywhere;
 }
@@ -829,14 +829,14 @@ form.deck #swap-btn {
   min-width: 0;
 }
 .tool-row .last-val {
-  font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  font-family: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace;
   font-variant-numeric: tabular-nums;
   font-size: 12px; color: var(--faint);
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
 .tool-row .glyph {
   flex: none; width: 20px; text-align: center;
-  font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  font-family: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace;
   font-size: 15px; color: var(--faint);
 }
 .chip.on {
@@ -884,7 +884,7 @@ form.deck #swap-btn {
 .bt-pin { margin-left: auto; color: var(--accent); font-size: 11px; flex: none; }
 .bt-time { margin-left: auto; color: var(--faint); font-size: 10px; flex: none; }
 .bt-val {
-  font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  font-family: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace;
   font-variant-numeric: tabular-nums;
   font-size: 15px; font-weight: 600;
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
@@ -970,7 +970,7 @@ form.deck #swap-btn {
   box-shadow: inset 0 2px 6px rgba(0, 0, 0, 0.45);
 }
 #tool-form input[inputmode="decimal"] {
-  font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  font-family: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace;
   font-variant-numeric: tabular-nums;
 }
 /* segmented hardware switch */
@@ -1003,7 +1003,7 @@ form.deck #swap-btn {
   margin-bottom: 6px;
 }
 .area-count {
-  font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  font-family: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace;
   font-size: 11px; color: var(--faint);
 }
 .area-btns { display: flex; gap: 6px; }
@@ -1033,7 +1033,7 @@ form.deck #swap-btn {
 #tool-view[data-chassis="rack"] #tool-form .field { counter-increment: fld; }
 #tool-view[data-chassis="rack"] #tool-form .field > label::before {
   content: counter(fld, decimal-leading-zero) " — ";
-  font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  font-family: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace;
   color: var(--faint);
 }
 /* compact chassis: fields pair up */
@@ -1062,6 +1062,60 @@ form.deck #swap-btn {
 }
 #tool-view[data-chassis="codec"] #tool-form textarea {
   min-height: 120px;
-  font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  font-family: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace;
   font-size: 14px;
 }
+
+/* ---------- facelift (v17): fonts, glass, depth, motion -------
+   Space Grotesk for display type, JetBrains Mono for readouts,
+   Lucide SVG icons, a glass topbar and soft view transitions.
+   ECharts handles line/bar/stack charts; the rest is still
+   hand-rolled CSS on the same variables. */
+#app-title, .section-title, #tool-name, .mode-head h2, .group-head,
+.chip, .sig-btn {
+  font-family: "Space Grotesk", -apple-system, BlinkMacSystemFont,
+               "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+}
+.glyph svg { width: 17px; height: 17px; stroke-width: 1.8; }
+.sig-btn svg {
+  width: 15px; height: 15px; vertical-align: -2px; stroke-width: 2;
+}
+.icon-btn svg { width: 20px; height: 20px; }
+.back-btn svg { width: 16px; height: 16px; vertical-align: -3px; }
+.pill-btn svg { width: 14px; height: 14px; vertical-align: -2px; }
+#topbar {
+  background: color-mix(in srgb, var(--sidebar) 78%, transparent);
+  backdrop-filter: blur(16px) saturate(1.5);
+  -webkit-backdrop-filter: blur(16px) saturate(1.5);
+}
+.tool-row, .bench-tile, .settings-block, #result-card, #chart-card,
+#breakdown-card {
+  background-image: linear-gradient(180deg,
+    rgba(255, 255, 255, 0.05), rgba(255, 255, 255, 0) 46%);
+}
+.tool-row, .bench-tile {
+  transition: transform 0.16s ease, border-color 0.16s ease,
+              box-shadow 0.16s ease;
+}
+@media (hover: hover) {
+  .tool-row:hover, .bench-tile:hover {
+    transform: translateY(-1px);
+    border-color: color-mix(in srgb, var(--accent) 45%, var(--border));
+    box-shadow: 0 6px 18px rgba(0, 0, 0, 0.35);
+  }
+}
+.pill-btn:active, .chip:active, .sig-btn:active,
+.icon-btn:active { transform: scale(0.96); }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+::selection {
+  background: color-mix(in srgb, var(--accent) 40%, transparent);
+}
+#result-headline {
+  text-shadow: 0 0 18px
+    color-mix(in srgb, var(--accent) 35%, transparent);
+}
+.ec-chart { width: 100%; }
+::view-transition-old(root), ::view-transition-new(root) {
+  animation-duration: 0.18s;
+}
+html { scrollbar-color: #3a3b42 transparent; }

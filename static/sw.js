@@ -1,9 +1,12 @@
 /* UnitBox service worker: cache the app shell so the home-screen
    app opens instantly; tool runs always go to the network (the Pi
    is the computer). */
-const CACHE = "unitbox-shell-v16";
+const CACHE = "unitbox-shell-v17";
 const SHELL = ["/", "/index.html", "/app.css", "/app.js",
-               "/manifest.webmanifest", "/icon-192.png"];
+               "/manifest.webmanifest", "/icon-192.png",
+               "/vendor/echarts.min.js", "/vendor/lucide.min.js",
+               "/fonts/fonts.css", "/fonts/space-grotesk.woff2",
+               "/fonts/jetbrains-mono.woff2"];
 
 self.addEventListener("install", (event) => {
   event.waitUntil(

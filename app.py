@@ -40,6 +40,15 @@ STATIC_FILES = {
     "/icon-512.png": ("icon-512.png", "image/png"),
     "/apple-touch-icon.png": ("apple-touch-icon.png", "image/png"),
     "/favicon.png": ("icon-192.png", "image/png"),
+    "/vendor/echarts.min.js": ("vendor/echarts.min.js",
+                               "text/javascript; charset=utf-8"),
+    "/vendor/lucide.min.js": ("vendor/lucide.min.js",
+                              "text/javascript; charset=utf-8"),
+    "/fonts/fonts.css": ("fonts/fonts.css", "text/css; charset=utf-8"),
+    "/fonts/space-grotesk.woff2": ("fonts/space-grotesk.woff2",
+                                   "font/woff2"),
+    "/fonts/jetbrains-mono.woff2": ("fonts/jetbrains-mono.woff2",
+                                    "font/woff2"),
 }
 
 
