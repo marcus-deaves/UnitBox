@@ -308,6 +308,9 @@ def _compound(v, fmt):
         return None
     if inflation is not None and inflation <= -100:
         return None
+    if any(isinstance(x, float) and not _math.isfinite(x)
+           for x in (principal, monthly, rate, years, inflation)):
+        return None
     i, n = rate / 100 / 12, int(years * 12)
     if i == 0:
         balance = principal + monthly * n
@@ -333,7 +336,7 @@ def _compound(v, fmt):
                        pie_raw.replace(";", ",").split(",") if p.strip()]
         except ValueError:
             weights = []
-        if weights and all(w > 0 for w in weights):
+        if weights and all(_math.isfinite(w) and w > 0 for w in weights):
             total_w = sum(weights)
             end_split = " · ".join(
                 f"{w / total_w * 100:g}%: {money(balance * w / total_w)}"
@@ -1722,6 +1725,7 @@ MONEY_CALCULATORS["Inflation"] = {
 # ---------------------------------------------------------------------------
 
 import datetime as _dt
+import math as _math
 
 try:
     from zoneinfo import ZoneInfo as _ZoneInfo
@@ -2137,7 +2141,7 @@ def _resistors(v, fmt):
                   if p.strip()]
     except ValueError:
         return None
-    if not values or any(x <= 0 for x in values):
+    if not values or any(not _math.isfinite(x) or x <= 0 for x in values):
         return None
     if v["Arrangement"] == "Series":
         result = sum(values)

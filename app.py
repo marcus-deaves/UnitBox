@@ -73,11 +73,28 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.write(body)
 
     def _json(self, code, payload):
-        self._send(code, json.dumps(payload), "application/json")
+        # _json_safe turns non-finite floats into strings, so the
+        # strict dump below can never emit the non-standard
+        # Infinity/NaN tokens that browser JSON.parse rejects.
+        try:
+            text = json.dumps(webrun._json_safe(payload),
+                              allow_nan=False)
+        except (ValueError, TypeError):
+            text = json.dumps(webrun._json_safe(payload), default=str)
+        self._send(code, text, "application/json")
 
     def _read_json(self):
-        length = int(self.headers.get("Content-Length") or 0)
-        if length <= 0 or length > 1_000_000:
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except (TypeError, ValueError):
+            length = 0
+        if length <= 0:
+            return {}
+        if length > 1_000_000:
+            # Never read an oversized body — and close the connection
+            # so the unread bytes cannot desync the next request on
+            # this keep-alive connection.
+            self.close_connection = True
             return {}
         try:
             return json.loads(self.rfile.read(length).decode("utf-8"))
@@ -110,23 +127,42 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(404, {"error": "no such tool"})
             return self._json(200, webrun.tool_spec(mode, item))
         if path == "/api/history":
-            history = list(reversed(webrun.STATE.history))
+            with webrun.STATE.lock:
+                history = list(reversed(webrun.STATE.history))
             return self._json(200, {"history": history})
         if path == "/api/state":
-            return self._json(200, {
-                "pins": webrun.STATE.pins,
-                "places": webrun.STATE.places,
-                "fmt_mode": webrun.STATE.fmt_mode,
-            })
+            with webrun.STATE.lock:
+                state = {
+                    "pins": list(webrun.STATE.pins),
+                    "places": webrun.STATE.places,
+                    "fmt_mode": webrun.STATE.fmt_mode,
+                }
+            return self._json(200, state)
         return self._json(404, {"error": "not found"})
 
     def do_POST(self):
         parsed = urlparse(self.path)
         path = parsed.path
+        # The API only speaks JSON. A cross-origin web page cannot
+        # send an application/json POST without a CORS preflight this
+        # server never grants, and a mismatched Origin is rejected
+        # outright — together these close the drive-by CSRF route
+        # (a random page POSTing to the LAN/Tailscale address to wipe
+        # history or overwrite the profile).
+        content_type = self.headers.get("Content-Type") or ""
+        if content_type and not content_type.startswith(
+                "application/json"):
+            return self._json(415, {"error": "expected application/json"})
+        origin = self.headers.get("Origin")
+        if origin and urlparse(origin).netloc != self.headers.get("Host"):
+            return self._json(403, {"error": "cross-origin request"})
         body = self._read_json()
+        if not isinstance(body, dict):
+            body = {}
         if path == "/api/run":
             mode, item = body.get("mode"), body.get("item")
-            if mode not in webrun.MODE_ITEMS or \
+            if not isinstance(mode, str) or not isinstance(item, str) \
+                    or mode not in webrun.MODE_ITEMS or \
                     item not in webrun.MODE_ITEMS.get(mode, []):
                 return self._json(404, {"error": "no such tool"})
             values = body.get("values") or {}
@@ -141,7 +177,9 @@ class Handler(BaseHTTPRequestHandler):
                                         "chart": None})
             return self._json(200, result)
         if path == "/api/pin":
-            key = body.get("key") or ""
+            key = body.get("key")
+            if not isinstance(key, str):
+                key = ""
             mode, _, item = key.partition(":")
             if mode not in webrun.MODE_ITEMS or \
                     item not in webrun.MODE_ITEMS.get(mode, []):
@@ -151,7 +189,7 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/settings":
             with webrun.STATE.lock:
                 places = body.get("places")
-                if isinstance(places, int) and 0 <= places <= 8:
+                if type(places) is int and 0 <= places <= 8:
                     webrun.STATE.data["places"] = places
                 fmt_mode = body.get("fmt_mode")
                 if fmt_mode in ("fixed", "sci", "si"):
@@ -174,7 +212,9 @@ class Handler(BaseHTTPRequestHandler):
             profile = webrun.STATE.set_profile(body.get("profile") or {})
             return self._json(200, {"profile": profile})
         if path == "/api/places/remove":
-            removed = webrun.STATE.remove_context(body.get("name") or "")
+            name = body.get("name")
+            removed = webrun.STATE.remove_context(
+                name if isinstance(name, str) else "")
             return self._json(200, {
                 "removed": removed,
                 "contexts": sorted(webrun.STATE.contexts),

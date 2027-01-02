@@ -10,6 +10,11 @@
   --input: #1e1e22;
   --text: #f5f5f7;
   --secondary: #bdbdc5;
+  /* Aliases used by the deck/signal/date components — these were
+     referenced in a dozen places but never defined, so surfaces
+     rendered transparent and "muted" text rendered full-bright. */
+  --muted: var(--secondary);
+  --surface: var(--panel);
   --label: #d8d8de;
   --faint: #9898a1;
   --hover: #43434c;
@@ -335,7 +340,7 @@ select {
   top: var(--stick-top);
   z-index: 5;
 }
-@media (max-width: 799px) {
+@media (max-width: 619px) {
   /* On phones the sticky card docks flush under the header —
      square top corners, so scrolled inputs can't peek through. */
   #result-card.stick {
@@ -352,10 +357,13 @@ select {
 /* Wide: inputs left, results in a sticky right-hand column, and
    the breakdown full-width beneath both columns — under the form
    alone it left the dead gap under whichever column was shorter. */
-@media (min-width: 800px) {
+@media (min-width: 620px) {
+  /* Two columns from 620px up: inputs left, output right. The
+     stacked single column wasted the width of every modest window
+     (a 640px viewport is a laptop at 200% zoom, not a phone). */
   .tool-layout {
     display: grid;
-    grid-template-columns: minmax(0, 1fr) 350px;
+    grid-template-columns: minmax(0, 1fr) minmax(250px, 320px);
     gap: 0 20px;
     align-items: start;
   }
@@ -373,6 +381,10 @@ select {
   }
   #result-card.stick { position: static; }
   #breakdown-card { grid-column: 1 / -1; grid-row: 2; }
+}
+
+@media (min-width: 800px) {
+  .tool-layout { grid-template-columns: minmax(0, 1fr) 350px; }
 }
 
 /* Very wide: give the tool page — and its chart — real room.
@@ -851,7 +863,7 @@ form.deck #swap-btn {
 .sig-btn {
   font: inherit; font-size: 13px; color: var(--muted);
   background: var(--surface); border: 1px solid var(--border);
-  border-radius: 999px; padding: 7px 13px; min-height: 36px;
+  border-radius: 999px; padding: 7px 13px; min-height: 44px;
   cursor: pointer;
 }
 .sig-btn.on {
@@ -912,6 +924,17 @@ form.deck #swap-btn {
     top: 214px;
     align-self: start;
     min-width: 0;
+    /* A full bench is ~600px tall — on a short viewport the bottom
+       tiles must stay reachable: cap the rail and let it scroll. */
+    max-height: calc(100dvh - 228px);
+    overflow-y: auto;
+    scrollbar-gutter: stable;
+  }
+  /* The header rows widen with the home grid at this size. */
+  body[data-view="home"] .topbar-row,
+  body[data-view="home"] .search-row,
+  body[data-view="home"] .mode-nav {
+    max-width: 1240px;
   }
   #home-view > #bench-section #bench-strip {
     flex-direction: column;
@@ -994,7 +1017,7 @@ form.deck #swap-btn {
 .date-chips button {
   font: inherit; font-size: 12px; color: var(--muted);
   background: var(--surface); border: 1px solid var(--border);
-  border-radius: 999px; padding: 5px 11px; min-height: 30px;
+  border-radius: 999px; padding: 5px 11px; min-height: 36px;
   cursor: pointer;
 }
 /* textarea tools */
@@ -1010,7 +1033,7 @@ form.deck #swap-btn {
 .mini-btn {
   font: inherit; font-size: 12px; color: var(--muted);
   background: var(--surface); border: 1px solid var(--border);
-  border-radius: 8px; padding: 5px 10px; min-height: 30px;
+  border-radius: 8px; padding: 5px 10px; min-height: 36px;
   cursor: pointer;
 }
 /* optional trim drawer */
@@ -1036,10 +1059,13 @@ form.deck #swap-btn {
   font-family: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace;
   color: var(--faint);
 }
-/* compact chassis: fields pair up */
-#tool-view[data-chassis="compact"] #tool-form {
-  display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-  gap: 4px 12px;
+/* compact chassis: fields pair up — but only once there's room;
+   on a narrow phone the pairs stack instead of cramping */
+@media (min-width: 520px) {
+  #tool-view[data-chassis="compact"] #tool-form {
+    display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    gap: 4px 12px;
+  }
 }
 #tool-view[data-chassis="compact"] #tool-form .field { min-width: 0; }
 /* matrix chassis: two-up numerics on wide screens, selects full */
@@ -1052,12 +1078,28 @@ form.deck #swap-btn {
   #tool-view[data-chassis="matrix"] #tool-form .field:has(select) {
     grid-column: 1 / -1;
   }
+  /* The optional-trim drawer and segmented switches are full-width
+     citizens, not half-width grid cells. */
+  #tool-view[data-chassis="matrix"] #tool-form .optional-toggle,
+  #tool-view[data-chassis="matrix"] #tool-form .optional-fold,
+  #tool-view[data-chassis="matrix"] #tool-form .field:has(.seg-field) {
+    grid-column: 1 / -1;
+  }
 }
 /* codec chassis: one full-width column, terminal wells */
 #tool-view[data-chassis="codec"] .tool-layout {
   display: flex; flex-direction: column;
 }
 #tool-view[data-chassis="codec"] .tool-side {
+  position: static; max-height: none; overflow: visible;
+}
+/* deck mode: the readouts live inside the form, so the desktop
+   side column would stand empty (or hold only the currency
+   Refresh button) — same single-column treatment as codec */
+#tool-view.deck-mode .tool-layout {
+  display: flex; flex-direction: column;
+}
+#tool-view.deck-mode .tool-side {
   position: static; max-height: none; overflow: visible;
 }
 #tool-view[data-chassis="codec"] #tool-form textarea {
@@ -1119,3 +1161,29 @@ form.deck #swap-btn {
   animation-duration: 0.18s;
 }
 html { scrollbar-color: #3a3b42 transparent; }
+
+/* Segmented-switch labels are spans (the input is hidden), styled
+   exactly like real field labels. */
+.field .field-label {
+  display: block;
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--label);
+  margin: 0 2px 5px;
+}
+/* No "TAP TO COPY" caption on an empty readout — there's nothing
+   to copy yet. */
+#result-card.is-empty::before { display: none; }
+
+/* Reduced motion: no view transitions, no hover lifts, no chart
+   animation (the ECharts options check the same media query). */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+  ::view-transition-old(root), ::view-transition-new(root) {
+    animation: none !important;
+  }
+}

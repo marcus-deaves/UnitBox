@@ -115,7 +115,6 @@ class State:
     def __init__(self):
         self.lock = threading.RLock()
         self.data = unitbox_state.load_state()
-        self._last_log_sig = None
 
     # -- simple accessors -------------------------------------------------
     @property
@@ -157,7 +156,7 @@ class State:
                         value = float(raw)
                     except (TypeError, ValueError):
                         continue
-                    if value > 0:
+                    if math.isfinite(value) and value > 0:
                         clean[key] = value
             self.data["profile"] = clean
             self.save()
@@ -238,7 +237,6 @@ class State:
     def clear_history(self):
         with self.lock:
             self.data["history"] = []
-            self._last_log_sig = None
             self.save()
 
     def delete_history_entry(self, ts, mode, item, summary=None):
@@ -264,50 +262,47 @@ class State:
 
     def persist_run(self, mode, item, inputs_key, snapshot, summary,
                     log=True, save_inputs=False):
-        """The Qt app's _persist_now, with two web-layer gates:
+        """The Qt app's _persist_now, with the web layer's one gate:
+        Save is the single persistence gate. A run that neither saves
+        inputs nor logs a history entry writes NOTHING — no state
+        mutation, no file write — so ephemeral runs (the automatic
+        run on tool open, every debounced edit run) leave
+        converter_state.json untouched.
         save_inputs — inputs are only remembered when the user
         explicitly saves (the tool page's Save button); otherwise a
         run is ephemeral and the tool reopens on its defaults.
-        log — when a result summary is given, append a history entry,
-        coalescing rapid repeat runs of the same tool within 15 s;
-        log=False writes no entry (the automatic run on tool open),
-        and an identical earlier entry is replaced, not duplicated."""
+        log — when a result summary is given, append a history entry;
+        an identical earlier entry (same tool, same inputs) is
+        replaced, not duplicated. Explicit saves are deliberate, so
+        there is no time-based coalescing and no last-signature
+        suppression: save, delete, save again works."""
         with self.lock:
-            if snapshot is not None and save_inputs:
+            will_save = snapshot is not None and save_inputs
+            will_log = bool(summary and log)
+            if not will_save and not will_log:
+                return
+            if will_save:
                 inputs = self.saved_inputs
                 inputs[inputs_key] = snapshot
                 self.data["inputs"] = inputs
-            if summary and log:
-                signature = (mode, item,
-                             json.dumps(snapshot, sort_keys=True,
-                                        default=str),
-                             summary)
-                if signature != self._last_log_sig:
-                    self._last_log_sig = signature
-                    entry = {
-                        "time": datetime.now().strftime("%d %b %H:%M"),
-                        "ts": time.time(),
-                        "mode": mode, "item": item,
-                        "summary": summary, "inputs": snapshot,
-                    }
-                    history = self.history
-                    if history and \
-                            history[-1].get("mode") == mode and \
-                            history[-1].get("item") == item and \
-                            time.time() - history[-1].get("ts", 0) < 15:
-                        history[-1] = entry
-                    else:
-                        snap_json = json.dumps(
-                            snapshot, sort_keys=True, default=str)
-                        history = [e for e in history
-                                   if not (e.get("mode") == mode
-                                           and e.get("item") == item
-                                           and json.dumps(
-                                               e.get("inputs"),
-                                               sort_keys=True,
-                                               default=str) == snap_json)]
-                        history.append(entry)
-                    self.data["history"] = history[-200:]
+            if will_log:
+                entry = {
+                    "time": datetime.now().strftime("%d %b %H:%M"),
+                    "ts": time.time(),
+                    "mode": mode, "item": item,
+                    "summary": summary, "inputs": snapshot,
+                }
+                snap_json = json.dumps(
+                    snapshot, sort_keys=True, default=str)
+                history = [e for e in self.history
+                           if not (e.get("mode") == mode
+                                   and e.get("item") == item
+                                   and json.dumps(
+                                       e.get("inputs"),
+                                       sort_keys=True,
+                                       default=str) == snap_json)]
+                history.append(entry)
+                self.data["history"] = history[-200:]
             self.data["last_mode"] = mode
             self.data["last_item"] = item
             self.save()
@@ -349,13 +344,19 @@ def fmt_sig(value):
     significant figures, trailing zeros trimmed, small values in
     full decimal. fmt() mixes decimal places with a small-value
     fallback, which put 0.9843 next to 0.00001553428 in one table."""
+    if not math.isfinite(value):
+        return str(value)
     if value == 0:
         return "0"
     text = f"{value:.6g}"
     if "e" in text or "E" in text:
         # :g switches to exponent form outside [1e-4, 1e6); expand
-        # it — a table row should read 0.0000155343, not 1.55343e-05
-        text = format(Decimal(text), "f")
+        # it — a table row should read 0.0000155343, not 1.55343e-05.
+        # Only for modest exponents: expanding 1e+308 would print a
+        # 309-digit string, so extreme values keep exponent form.
+        exponent = int(text.lower().split("e")[1])
+        if -30 <= exponent <= 30:
+            text = format(Decimal(text), "f")
     return text
 
 
@@ -383,6 +384,8 @@ def _fmt_si(value):
     places = STATE.places
     if value == 0:
         return "0"
+    if not math.isfinite(value):
+        return str(value)
     prefixes = {12: "T", 9: "G", 6: "M", 3: "k", 0: "",
                 -3: "m", -6: "µ", -9: "n", -12: "p"}
     exponent = int(math.floor(math.log10(abs(value)) / 3) * 3)
@@ -475,7 +478,7 @@ def collect_values(spec, raw_values):
             if not values[label] and not field["optional"]:
                 valid = False
         else:  # number
-            if raw == "":
+            if isinstance(raw, str) and not raw.strip():
                 values[label] = None
                 if not field["optional"]:
                     valid = False
@@ -553,9 +556,18 @@ def run_calculator(mode, item, raw_values, log=True, save=False):
             label: (f"{v:,g}" if isinstance(v, (int, float)) else str(v))
             for label, v in values.items() if v is not None})
         try:
-            display_note = template.format_map(formatted)
+            formula_note = template.format_map(formatted)
         except (IndexError, ValueError):
-            display_note = note
+            formula_note = None
+        if formula_note:
+            # The formula line is the standard note, but a dynamic
+            # note from compute (an overpayment warning, a unit
+            # mismatch) carries information the formula cannot —
+            # keep both rather than discarding it.
+            if note and note != formula_note:
+                display_note = f"{formula_note} — {note}"
+            else:
+                display_note = formula_note
     out["note"] = display_note
     chart_fn = spec.get("chart")
     if chart_fn:
@@ -584,6 +596,9 @@ PAIR_FIELDS = {
 
 def _fractional_inches(inches):
     """A length in inches as workshop fractions (the Qt _table_texts)."""
+    if not math.isfinite(inches):
+        return str(inches)
+
     def render(denominator):
         frac = Fraction(round(abs(inches) * denominator), denominator)
         whole, rem = divmod(frac.numerator, frac.denominator)
@@ -855,6 +870,17 @@ def tool_kind(mode, item):
     return "calculator"
 
 
+def _home_mode():
+    """The category Home should open on: the mode of the newest
+    history entry, so the first paint matches where the bench will
+    land instead of flashing the first mode and jumping."""
+    with STATE.lock:
+        history = list(STATE.history)
+    if history and history[-1].get("mode") in MODES:
+        return history[-1]["mode"]
+    return MODES[0]
+
+
 def meta():
     groups = {}
     for mode in MODES:
@@ -874,6 +900,11 @@ def meta():
         "kinds": {mode: {item: tool_kind(mode, item)
                          for item in MODE_ITEMS[mode]}
                   for mode in MODES},
+        "charts": {mode: [item for item in MODE_ITEMS[mode]
+                          if "chart" in MODE_BOOKS.get(mode, {}).get(
+                              item, {})]
+                   for mode in MODES},
+        "home_mode": _home_mode(),
         "accents": {mode: THEMES[mode][0] for mode in MODES},
         "palette": PALETTES["dark"],
         "footers": MODE_FOOTERS,
@@ -957,14 +988,16 @@ def tool_spec(mode, item):
         if item == PAIR_CATEGORY:
             spec["pairs"] = list(PAIRS)
             spec["pair_fields"] = PAIR_FIELDS
-            saved = None
+            with STATE.lock:
+                saved_inputs = dict(STATE.saved_inputs)
+            saved_pairs = {}
             for pair_name in PAIRS:
-                snap = STATE.saved_inputs.get(
+                snap = saved_inputs.get(
                     f"Engineering:{item}:{pair_name}")
                 if snap:
-                    saved = snap
-                    break
-            spec["saved_pair"] = saved
+                    saved_pairs[pair_name] = snap
+            spec["saved_pairs"] = saved_pairs
+            spec["saved_pair"] = next(iter(saved_pairs.values()), None)
         else:
             spec["units"] = list(TEMPERATURE_UNITS) \
                 if item == "Temperature" else list(UNITS[item])
@@ -981,6 +1014,7 @@ def tool_spec(mode, item):
         else:
             from qt_data import CURRENCIES
             spec["currencies"] = list(CURRENCIES)
+        spec["rates_fetching"] = _rates_fetching
     return spec
 
 

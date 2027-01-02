@@ -29,7 +29,32 @@ async function api(path, body) {
     { method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body) };
   const response = await fetch(path, opts);
+  if (!response.ok) throw new Error(`HTTP ${response.status} on ${path}`);
   return response.json();
+}
+
+/* Copy that works on the plain-HTTP LAN/Tailscale addresses too:
+   navigator.clipboard only exists in secure contexts, so fall back
+   to a temporary textarea + execCommand. Resolves true only when
+   the copy actually happened — callers flash feedback on success
+   alone, never on a silent no-op. */
+async function copyText(text) {
+  if (navigator.clipboard?.writeText) {
+    try { await navigator.clipboard.writeText(text); return true; }
+    catch { /* fall through to the legacy path */ }
+  }
+  try {
+    const ta = document.createElement("textarea");
+    ta.value = text;
+    ta.setAttribute("readonly", "");
+    ta.style.position = "fixed";
+    ta.style.opacity = "0";
+    document.body.appendChild(ta);
+    ta.select();
+    const ok = document.execCommand("copy");
+    ta.remove();
+    return ok;
+  } catch { return false; }
 }
 
 function esc(text) {
@@ -46,7 +71,7 @@ const trunc = (s, n) => s.length > n ? s.slice(0, n - 1).trimEnd() + "…" : s;
 const TOOL_GLYPHS = {
   "Body:BMI": "◷",
   "Body:BMR & TDEE": "▥",
-  "Body:Body Fat": "ƒx",
+  "Body:Body Fat": "📈",
   "Body:Ideal Weight": "◷",
   "Body:Macros": "▥",
   "Body:Protein": "ƒx",
@@ -103,7 +128,7 @@ const TOOL_GLYPHS = {
   "Maths:Quadratic Solver": "∿",
   "Maths:Ratio": "ƒx",
   "Maths:Section Properties": "ƒx",
-  "Maths:Statistics": "ƒx",
+  "Maths:Statistics": "📈",
   "Money:Bill Settler": "ƒx",
   "Money:Break-Even": "ƒx",
   "Money:Club Treasurer Splitter": "ƒx",
@@ -116,7 +141,7 @@ const TOOL_GLYPHS = {
   "Money:Inflation": "∿",
   "Money:Journey Cost": "ƒx",
   "Money:Loan Payment": "∿",
-  "Money:Mortgage": "ƒx",
+  "Money:Mortgage": "📈",
   "Money:Net Worth": "ƒx",
   "Money:Pay Rise": "▥",
   "Money:ROI & CAGR": "∿",
@@ -133,7 +158,7 @@ const TOOL_GLYPHS = {
   "Sport:Fantasy Points": "ƒx",
   "Sport:Heart Rate Zones": "▥",
   "Sport:Kicking & Punting": "∿",
-  "Sport:One-Rep Max": "ƒx",
+  "Body:One-Rep Max": "📈",
   "Sport:Pace": "▥",
   "Sport:Passer Rating": "ƒx",
   "Sport:Plate Loader": "ƒx",
@@ -171,6 +196,24 @@ const TOOL_GLYPHS = {
   "Workshop:Wire Gauge (AWG)": "ƒx",
 };
 const glyphKind = (g) => g === "⇄" ? "deck" : g === "ƒx" ? "calc" : "chart";
+
+/* A tool's signal kind, derived from the server's own data — the
+   hand-maintained glyph map drifted (four charted tools were marked
+   calc, and One-Rep Max sat under the wrong mode). Decks are the
+   engineering/currency converters; calculators with a chart
+   function are charts; the rest are plain calculators. The glyph
+   map now only distinguishes gauge tools (◷) from plotted ones. */
+function toolKindOf(mode, item) {
+  if (META.kinds[mode][item] !== "calculator") return "deck";
+  return META.charts[mode].includes(item) ? "chart" : "calc";
+}
+
+function toolGlyph(mode, item) {
+  const kind = toolKindOf(mode, item);
+  if (kind === "deck") return "⇄";
+  if (kind === "calc") return "ƒx";
+  return TOOL_GLYPHS[`${mode}:${item}`] === "◷" ? "◷" : "📈";
+}
 
 const KIND_ICON = { deck: "arrow-left-right", calc: "calculator",
                     chart: "chart-line" };
@@ -218,8 +261,10 @@ function show(which) {
 function showNow(which) {
   view = which;
   document.body.dataset.view = which;
-  if (which !== "tool")
+  if (which !== "tool") {
     document.documentElement.style.setProperty("--accent", "#0a84ff");
+    disposeEc();  // no live chart (or resize listener work) off-view
+  }
   $("#home-view").hidden = which !== "home";
   $("#tool-view").hidden = which !== "tool";
   $("#history-view").hidden = which !== "history";
@@ -255,8 +300,11 @@ function buildChips() {
 }
 
 function markActiveChip() {
-  document.querySelectorAll("#mode-nav .chip").forEach((chip) =>
-    chip.classList.toggle("on", chip.dataset.cat === homeCat));
+  document.querySelectorAll("#mode-nav .chip").forEach((chip) => {
+    const on = signalFilter === "all" && chip.dataset.cat === homeCat;
+    chip.classList.toggle("on", on);
+    chip.setAttribute("aria-pressed", String(on));
+  });
 }
 
 /* Category chips switch the rack instead of scroll-jumping: one
@@ -265,8 +313,10 @@ function markActiveChip() {
 function setHomeCat(cat) {
   homeCat = cat;
   signalFilter = "all";
-  document.querySelectorAll(".sig-btn").forEach((btn) =>
-    btn.classList.toggle("on", btn.dataset.sig === "all"));
+  document.querySelectorAll(".sig-btn").forEach((btn) => {
+    btn.classList.toggle("on", btn.dataset.sig === "all");
+    btn.setAttribute("aria-pressed", String(btn.dataset.sig === "all"));
+  });
   markActiveChip();
   renderHome($("#search").value || "");
   window.scrollTo(0, 0);
@@ -281,7 +331,7 @@ function toolRow(mode, item) {
     <span class="name">${esc(item)}${last
       ? `<span class="last-val">${esc(trunc(last.summary || "", 44))}</span>` : ""}</span>
     ${pinned ? '<span class="pin-star">★</span>' : ""}
-    <span class="glyph"><i data-lucide="${KIND_ICON[glyphKind(TOOL_GLYPHS[`${mode}:${item}`] || "ƒx")]}"></i></span>
+    <span class="glyph"><i data-lucide="${KIND_ICON[toolKindOf(mode, item)]}"></i></span>
     <span class="chev">›</span></button>`;
 }
 
@@ -314,6 +364,13 @@ function modeBlock(mode, items, needle) {
 }
 
 function renderHome(filter = "") {
+  /* Unpinning the last pin while the Pinned category is selected
+     would otherwise land on a blank Home — fall back to the first
+     category. */
+  if (homeCat === "Pinned" && META && !META.pins.length) {
+    homeCat = META.modes[0];
+    markActiveChip();
+  }
   const needle = filter.trim().toLowerCase();
   const modesEl = $("#modes");
   const meta = $("#search-meta");
@@ -345,7 +402,7 @@ function renderHome(filter = "") {
     let html = "";
     for (const mode of META.modes) {
       const items = META.items[mode].filter((item) =>
-        glyphKind(TOOL_GLYPHS[`${mode}:${item}`] || "ƒx") === signalFilter);
+        toolKindOf(mode, item) === signalFilter);
       if (items.length) html += modeBlock(mode, items, "");
     }
     modesEl.innerHTML = html ||
@@ -448,10 +505,15 @@ function bindRow(row) {
 }
 
 /* ------------------------------------------------------------ tool */
+let openSeq = 0;
+
 async function openTool(mode, item, snapshotOverride) {
+  const seq = ++openSeq;
+  clearTimeout(runTimer);  // a pending run belongs to the old tool
   if (view === "home") homeScroll = window.scrollY;
   const spec = await api(
     `/api/tool?mode=${encodeURIComponent(mode)}&item=${encodeURIComponent(item)}`);
+  if (seq !== openSeq) return;  // a newer open superseded this one
   current = { mode, item, spec };
   const chassis = classifyCalculator(spec);
   if (chassis) $("#tool-view").dataset.chassis = chassis;
@@ -547,10 +609,10 @@ function fieldEl(field, initial) {
        lives in a hidden input with the same data-label, so
        collectRaw() reads it exactly like the <select> it replaces. */
     const val = field.options.includes(initial) ? initial : field.options[0];
-    control = `<div class="seg-field" role="group" aria-label="${esc(field.label)}">
+    control = `<div class="seg-field" role="group" aria-labelledby="${id}-label">
       <input type="hidden" id="${id}" data-label="${esc(field.label)}" value="${esc(val)}">
       ${field.options.map((o) =>
-        `<button type="button" class="seg-opt${o === val ? " on" : ""}" data-val="${esc(o)}">${esc(o)}</button>`).join("")}
+        `<button type="button" class="seg-opt${o === val ? " on" : ""}" data-val="${esc(o)}" aria-pressed="${o === val}">${esc(o)}</button>`).join("")}
     </div>`;
   } else if (field.type === "choice") {
     control = `<select id="${id}" data-label="${esc(field.label)}">
@@ -573,7 +635,13 @@ function fieldEl(field, initial) {
     if (field.type === "date")
       control += `<div class="date-chips"><button type="button" data-shift="-1">−1D</button><button type="button" data-shift="0">Today</button><button type="button" data-shift="1">+1D</button></div>`;
   }
-  wrap.innerHTML = `<label for="${id}">${esc(field.label)}${optional}</label>${control}` +
+  /* A segmented switch's input is hidden (not labelable), so its
+     label is a span the group points at with aria-labelledby. */
+  const isSeg = field.type === "choice" && isSegChoice(field);
+  const labelHtml = isSeg
+    ? `<span class="field-label" id="${id}-label">${esc(field.label)}${optional}</span>`
+    : `<label for="${id}">${esc(field.label)}${optional}</label>`;
+  wrap.innerHTML = labelHtml + control +
     (field.hint ? `<p class="field-hint">${esc(field.hint)}</p>` : "");
   return wrap;
 }
@@ -627,7 +695,9 @@ function buildForm(saved) {
         el.addEventListener("input", scheduleRun));
     };
     $("#pair-select").addEventListener("change", () => {
-      saved = null;
+      /* Every pair keeps its own saved snapshot — switching pairs
+         restores that pair's values, not a blank form. */
+      saved = (spec.saved_pairs || {})[$("#pair-select").value] || null;
       buildPairFields();
       runNow();
     });
@@ -694,8 +764,10 @@ function buildForm(saved) {
     seg.querySelectorAll(".seg-opt").forEach((btn) =>
       btn.addEventListener("click", () => {
         hidden.value = btn.dataset.val;
-        seg.querySelectorAll(".seg-opt").forEach((b) =>
-          b.classList.toggle("on", b === btn));
+        seg.querySelectorAll(".seg-opt").forEach((b) => {
+          b.classList.toggle("on", b === btn);
+          b.setAttribute("aria-pressed", String(b === btn));
+        });
         scheduleRun();
       }));
   });
@@ -740,7 +812,11 @@ function foldOptionalFields(form, spec) {
   if (spec.fields.length < 6) return;
   const wraps = [...form.querySelectorAll(".field")];
   const optionalWraps = wraps.filter((w, i) => spec.fields[i] && spec.fields[i].optional);
-  if (!optionalWraps.length) return;
+  /* A single optional field never folds: a drawer holding one field
+     costs a click and can hide a tool's primary input (Resistor
+     Code's Resistance (Ω) is its only optional field, and it IS
+     the input in "Value → bands" mode). */
+  if (optionalWraps.length < 2) return;
   const anyFilled = optionalWraps.some((w) => {
     const c = w.querySelector("input, select, textarea");
     return c && String(c.value ?? "").trim() !== "";
@@ -753,9 +829,11 @@ function foldOptionalFields(form, spec) {
   const label = () =>
     `OPTIONAL TRIM (${optionalWraps.length}) ${fold.classList.contains("open") ? "▾" : "▸"}`;
   toggle.textContent = label();
+  toggle.setAttribute("aria-expanded", String(fold.classList.contains("open")));
   toggle.addEventListener("click", () => {
     fold.classList.toggle("open");
     toggle.textContent = label();
+    toggle.setAttribute("aria-expanded", String(fold.classList.contains("open")));
   });
   optionalWraps[0].before(toggle);
   optionalWraps[0].before(fold);
@@ -784,11 +862,21 @@ function decorateDeck(form) {
   out.innerHTML = `<span class="deck-out-label">Result — tap to copy</span>
     <div class="deck-out-value">—</div>
     <div class="deck-out-unit"></div>`;
-  out.addEventListener("click", () => {
+  out.setAttribute("role", "button");
+  out.setAttribute("tabindex", "0");
+  const copyOut = async () => {
     const v = out.querySelector(".deck-out-value").textContent;
-    if (v && v !== "—") navigator.clipboard?.writeText(v);
-    out.classList.add("copied");
-    setTimeout(() => out.classList.remove("copied"), 600);
+    if (v && v !== "—" && await copyText(v)) {
+      out.classList.add("copied");
+      setTimeout(() => out.classList.remove("copied"), 600);
+    }
+  };
+  out.addEventListener("click", copyOut);
+  out.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" || e.key === " ") {
+      e.preventDefault();
+      copyOut();
+    }
   });
   form.appendChild(out);
   const note = document.createElement("p");
@@ -843,15 +931,27 @@ function scheduleRun() {
 }
 
 async function runNow() {
-  if (!current) return;
+  if (!current) return null;
   const seq = ++runSeq;
   const doSave = saveNextRun;
   saveNextRun = false;
-  const result = await api("/api/run", {
-    mode: current.mode, item: current.item, values: collectRaw(),
-    log: doSave, save: doSave });
-  if (seq !== runSeq) return;  // a newer run already superseded this one
+  let result;
+  try {
+    result = await api("/api/run", {
+      mode: current.mode, item: current.item, values: collectRaw(),
+      log: doSave, save: doSave });
+  } catch {
+    if (seq !== runSeq) return null;
+    // A failed run must not strand the card on a stale result or a
+    // spinner that never resolves — say so, in the card.
+    renderResult({ ok: false, headline: null, unit: "", rows: [],
+      note: "Couldn't reach the server — check it's running, then type to retry.",
+      chart: null });
+    return null;
+  }
+  if (seq !== runSeq) return null;  // a newer run superseded this one
   renderResult(result);
+  return result;
 }
 
 /* "Enter X to calculate." is a pre-result hint — if one ever arrives
@@ -924,12 +1024,17 @@ function renderResult(result) {
   }
   const chartCard = $("#chart-card");
   disposeEc();
-  if (result.chart && mountChart(result.chart, META.accents[current.mode])) {
+  if (result.chart) {
+    /* Unhide BEFORE mounting: ECharts measures its host element at
+       init, and a host inside a still-hidden card measures ~0px
+       wide — the chart then renders squished into a sliver at the
+       left of a full-width card. */
     chartCard.hidden = false;
-  } else if (result.chart) {
-    const svg = renderChart(result.chart, META.accents[current.mode]);
-    chartCard.hidden = !svg;
-    $("#chart").innerHTML = svg || "";
+    if (!mountChart(result.chart, META.accents[current.mode])) {
+      const svg = renderChart(result.chart, META.accents[current.mode]);
+      chartCard.hidden = !svg;
+      $("#chart").innerHTML = svg || "";
+    }
   } else {
     chartCard.hidden = true;
     $("#chart").innerHTML = "";
@@ -1187,6 +1292,7 @@ function svgLine(chart, accent) {
       return;
     }
     s += `<polyline points="${pts}" fill="none" stroke="${color}" stroke-width="2.4" ${series.dashed ? 'stroke-dasharray="5 4"' : ""}/>`;
+    if (!series.points.length) return;
     const [lx, ly] = series.points[series.points.length - 1];
     s += `<circle cx="${X(lx)}" cy="${Y(ly)}" r="3" fill="${color}"/>`;
   });
@@ -1214,6 +1320,7 @@ function onAccent(colour) {
 function svgStack(chart) {
   const W = 360, H = 50;
   const total = chart.segments.reduce((a, [, v]) => a + v, 0);
+  if (!(total > 0)) return "";
   let s = `<svg viewBox="0 0 ${W} ${H}" role="img">`;
   s += `<clipPath id="stack-clip"><rect x="0" y="2" width="${W}" height="46" rx="8"/></clipPath>`;
   s += `<g clip-path="url(#stack-clip)">`;
@@ -1249,6 +1356,7 @@ function svgResistor(chart) {
   s += `<rect x="${1.6 * U}" y="${0.7 * U}" width="${6.8 * U}" height="${1.6 * U}" rx="18" fill="#c9a15f" stroke="#8a6d3b"/>`;
   const positions = [2.6, 4.0, 5.4, 7.3];
   positions.forEach((pos, i) => {
+    if (i >= chart.bands.length) return;  // 3-band resistors (no tolerance band)
     s += `<rect x="${pos * U}" y="${0.72 * U}" width="${0.72 * U}" height="${1.56 * U}" fill="${chart.bands[i]}" stroke="rgba(0,0,0,0.2)" stroke-width="0.6"/>`;
     s += `<text x="${(pos + 0.36) * U}" y="${3 * U + 14}" fill="${PAL.TEXT}" font-size="11" text-anchor="middle">${esc(chart.labels[i])}</text>`;
   });
@@ -1282,18 +1390,24 @@ function disposeEc() {
 }
 
 const EC_FONT = "'JetBrains Mono', ui-monospace, monospace";
+const EC_ANIM = matchMedia("(prefers-reduced-motion: reduce)").matches ? 0 : 500;
 const ecAxisLabel = { color: PAL.SECONDARY, fontFamily: EC_FONT, fontSize: 11 };
 
 function mountChart(chart, accent) {
   if (!window.echarts || !["line", "bars", "stack"].includes(chart.type))
     return false;
+  const option = chart.type === "line" ? ecLine(chart, accent)
+    : chart.type === "bars" ? ecBars(chart, accent) : ecStack(chart);
+  if (!option) return false;  // degenerate spec — SVG fallback decides
   const h = chart.type === "line" ? 300 : chart.type === "bars" ? 230 : 56;
   $("#chart").innerHTML = `<div class="ec-chart" style="height:${h}px"></div>` +
     (chart.type === "stack" ? stackLegendHtml(chart) : "");
   ecInstance = echarts.init($("#chart .ec-chart"), null,
     { renderer: "canvas" });
-  ecInstance.setOption(chart.type === "line" ? ecLine(chart, accent)
-    : chart.type === "bars" ? ecBars(chart, accent) : ecStack(chart));
+  ecInstance.setOption(option);
+  /* The layout may still be settling into its final width (view
+     transition, sticky rail) — re-measure on the next frame. */
+  requestAnimationFrame(() => { if (ecInstance) ecInstance.resize(); });
   return true;
 }
 
@@ -1310,6 +1424,7 @@ function ecLine(chart, accent) {
   const allX = [], allY = [];
   for (const s2 of chart.series)
     for (const [px, py] of s2.points) { allX.push(px); allY.push(py); }
+  if (!allX.length) return null;
   const xMin = Math.min(...allX), xMax = Math.max(...allX);
   const xSpan = (xMax - xMin) || 1;
   if (chart.hline) allY.push(chart.hline[0]);
@@ -1372,10 +1487,10 @@ function ecLine(chart, accent) {
     return line;
   });
   return {
-    animationDuration: 500,
+    animationDuration: EC_ANIM,
     textStyle: { fontFamily: EC_FONT },
     grid: { left: 6, right: 12, top: labelled.length ? 32 : 14,
-            bottom: 4, containLabel: true },
+            bottom: chart.x_unit ? 30 : 4, containLabel: true },
     legend: labelled.length ? {
       data: labelled.map((s2) => s2.label), top: 0, left: 0,
       textStyle: { color: PAL.SECONDARY, fontFamily: EC_FONT, fontSize: 11 },
@@ -1415,7 +1530,7 @@ function ecBars(chart, accent) {
   const slot = 360 / chart.items.length;
   const maxChars = Math.max(4, Math.floor((slot - 8) / 6.5));
   return {
-    animationDuration: 500,
+    animationDuration: EC_ANIM,
     textStyle: { fontFamily: EC_FONT },
     grid: { left: 6, right: 8, top: 26, bottom: 4, containLabel: true },
     tooltip: {
@@ -1458,9 +1573,10 @@ function ecBars(chart, accent) {
 
 function ecStack(chart) {
   const total = chart.segments.reduce((a, [, v]) => a + v, 0);
+  if (!(total > 0)) return null;
   const last = chart.segments.length - 1;
   return {
-    animationDuration: 500,
+    animationDuration: EC_ANIM,
     textStyle: { fontFamily: EC_FONT },
     grid: { left: 2, right: 2, top: 2, bottom: 2 },
     tooltip: {
@@ -1597,10 +1713,17 @@ async function saveProfile() {
     "Height (cm)": $("#prof-height").value.trim(),
     "Age": $("#prof-age").value.trim(),
   };
-  const result = await api("/api/profile", { profile });
+  const btn = $("#prof-save");
+  let result;
+  try {
+    result = await api("/api/profile", { profile });
+  } catch {
+    btn.textContent = "Save failed — server unreachable";
+    setTimeout(() => { btn.textContent = "Save profile"; }, 2000);
+    return;
+  }
   META.profile = result.profile;
   renderProfile();
-  const btn = $("#prof-save");
   btn.textContent = "Saved ✓";
   setTimeout(() => { btn.textContent = "Save profile"; }, 1500);
 }
@@ -1654,10 +1777,61 @@ function renderPlaces() {
 /* ------------------------------------------------------------ wiring */
 window.addEventListener("resize", () => { if (ecInstance) ecInstance.resize(); });
 
+/* After a rates refresh, rebuild the deck's From/To currency
+   dropdowns in place (keeping the current selections) so newly
+   fetched currencies become selectable without reopening the tool. */
+function rebuildCurrencySelects(currencies) {
+  if (!currencies || !currencies.length) return;
+  document.querySelectorAll(
+    '#tool-form select[data-label="From"], #tool-form select[data-label="To"]'
+  ).forEach((sel) => {
+    const keep = sel.value;
+    sel.innerHTML = currencies.map((c) =>
+      `<option ${c === keep ? "selected" : ""}>${esc(c)}</option>`).join("");
+    if (currencies.includes(keep)) sel.value = keep;
+  });
+}
+
+function renderSignalCounts() {
+  let total = 0, decks = 0, charts = 0;
+  for (const mode of META.modes)
+    for (const item of META.items[mode]) {
+      total++;
+      const kind = toolKindOf(mode, item);
+      if (kind === "deck") decks++;
+      else if (kind === "chart") charts++;
+    }
+  const set = (id, n) => {
+    const el = document.getElementById(id);
+    if (el) el.textContent = n;
+  };
+  set("sig-count-all", total);
+  set("sig-count-deck", decks);
+  set("sig-count-chart", charts);
+  set("sig-count-calc", total - decks - charts);
+}
+
 async function init() {
-  META = await api("/api/meta");
+  try {
+    META = await api("/api/meta");
+  } catch {
+    // Without meta the app cannot render anything — say so and
+    // offer a retry instead of sitting on "Loading…" forever.
+    const loading = $("#home-loading");
+    if (loading) {
+      loading.textContent = "Couldn't load UnitBox — is the server running?";
+      const retry = document.createElement("button");
+      retry.className = "chip";
+      retry.textContent = "Retry";
+      retry.addEventListener("click", () => location.reload());
+      loading.append(" ", retry);
+    }
+    return;
+  }
+  homeCat = META.home_mode || META.modes[0];
   renderHome();
   buildChips();
+  renderSignalCounts();
   refreshIcons();
   renderSettings();
   show("home");
@@ -1665,8 +1839,11 @@ async function init() {
   document.querySelectorAll(".sig-btn").forEach((btn) =>
     btn.addEventListener("click", () => {
       signalFilter = btn.dataset.sig;
-      document.querySelectorAll(".sig-btn").forEach((b) =>
-        b.classList.toggle("on", b === btn));
+      document.querySelectorAll(".sig-btn").forEach((b) => {
+        b.classList.toggle("on", b === btn);
+        b.setAttribute("aria-pressed", String(b === btn));
+      });
+      markActiveChip();
       renderHome($("#search").value || "");
       window.scrollTo(0, 0);
     }));
@@ -1675,13 +1852,29 @@ async function init() {
     show("home");
   });
   /* Tap the OLED readout to copy the headline. */
-  $("#result-card").addEventListener("click", () => {
+  const copyHeadline = async () => {
     const card = $("#result-card");
     const h = $("#result-headline").textContent;
     if (!h || h === "—" || card.classList.contains("is-empty")) return;
-    navigator.clipboard?.writeText(h);
-    card.classList.add("copied");
-    setTimeout(() => card.classList.remove("copied"), 600);
+    if (await copyText(h)) {
+      card.classList.add("copied");
+      setTimeout(() => card.classList.remove("copied"), 600);
+    }
+  };
+  $("#result-card").addEventListener("click", copyHeadline);
+  $("#result-card").addEventListener("keydown", (e) => {
+    if (e.key === "Enter" || e.key === " ") {
+      e.preventDefault();
+      copyHeadline();
+    }
+  });
+  /* Enter in a form field must never submit the form (a native
+     submit reloads the page back to Home, discarding the tool) —
+     it just runs the tool, like typing does. */
+  $("#tool-form").addEventListener("submit", (e) => {
+    e.preventDefault();
+    clearTimeout(runTimer);
+    runNow();
   });
   /* On phones the sticky readout compresses to a telemetry strip
      once you are scrolled into a long form. */
@@ -1720,12 +1913,14 @@ async function init() {
   /* Save button: persist this tool's current values (and count the
      run as a deliberate one for history). Without it, everything
      typed here is forgotten when the tool is reopened. */
-  $("#save-btn").addEventListener("click", () => {
-    saveNextRun = true;
-    runNow();
+  $("#save-btn").addEventListener("click", async () => {
     const btn = $("#save-btn");
-    btn.textContent = "Saved ✓";
-    btn.classList.add("on");
+    clearTimeout(runTimer);  // the save IS the next run — no debounce
+    saveNextRun = true;
+    const result = await runNow();
+    // "Saved ✓" only once the run (and its save) actually landed.
+    btn.textContent = result ? "Saved ✓" : "Save failed";
+    if (result) btn.classList.add("on");
     setTimeout(() => {
       btn.textContent = "Save";
       btn.classList.remove("on");
@@ -1738,6 +1933,7 @@ async function init() {
     const about = $("#tool-about");
     const clamped = about.classList.toggle("clamped");
     $("#about-toggle").textContent = clamped ? "Show more" : "Show less";
+    $("#about-toggle").setAttribute("aria-expanded", String(!clamped));
   });
   $("#pin-btn").addEventListener("click", async () => {
     const key = `${current.mode}:${current.item}`;
@@ -1762,15 +1958,34 @@ async function init() {
     btn.addEventListener("click", () =>
       applySettings({ fmt_mode: btn.dataset.fmt })));
   $("#rates-refresh").addEventListener("click", async () => {
-    $("#rates-status").textContent = "Refreshing…";
-    await api("/api/rates/refresh", {});
-    setTimeout(async () => {
-      if (current) {
-        current.spec = await api(`/api/tool?mode=${encodeURIComponent(current.mode)}&item=${encodeURIComponent(current.item)}`);
+    const status = $("#rates-status");
+    status.textContent = "Refreshing…";
+    try { await api("/api/rates/refresh", {}); }
+    catch { status.textContent = "Refresh failed — server unreachable."; return; }
+    /* The server fetches in the background (up to ~6s). Poll the
+       tool spec until the fetch finishes — and only ever touch the
+       page if the user is still on the Currency Converter. */
+    for (let i = 0; i < 12; i++) {
+      await new Promise((r) => setTimeout(r, 700));
+      if (!current || current.item !== "Currency Converter") return;
+      let spec;
+      try {
+        spec = await api(`/api/tool?mode=${encodeURIComponent(current.mode)}&item=${encodeURIComponent(current.item)}`);
+      } catch { break; }
+      if (!current || current.item !== "Currency Converter") return;
+      if (!spec.rates_fetching) {
+        const before = (current.spec.currencies || []).join(",");
+        current.spec = spec;
+        if ((spec.currencies || []).join(",") !== before)
+          rebuildCurrencySelects(spec.currencies);
+        status.textContent = "Rates refreshed ✓";
+        setTimeout(() => { status.textContent = ""; }, 2500);
+        runNow();
+        return;
       }
-      $("#rates-status").textContent = "";
-      runNow();
-    }, 2500);
+    }
+    if (current && current.item === "Currency Converter")
+      status.textContent = "Still fetching — try again in a few seconds.";
   });
   if ("serviceWorker" in navigator)
     navigator.serviceWorker.register("/sw.js").catch(() => {});

@@ -27,7 +27,7 @@
     </div>
   </div>
   <div id="search-row" class="search-row">
-    <input id="search" type="search" placeholder="Search 125 tools…" autocomplete="off">
+    <input id="search" type="search" placeholder="Search 125 tools…" autocomplete="off" aria-label="Search tools">
   </div>
   <nav id="mode-nav" class="mode-nav" aria-label="Jump to a section"></nav>
 </header>
@@ -39,10 +39,10 @@
     <div id="bench-strip"></div>
   </section>
   <div id="signal-bar" role="group" aria-label="Filter by tool type">
-    <button class="sig-btn on" data-sig="all">All · 125</button>
-    <button class="sig-btn" data-sig="deck"><i data-lucide="arrow-left-right"></i> Decks · 20</button>
-    <button class="sig-btn" data-sig="chart"><i data-lucide="chart-line"></i> Charts · 30</button>
-    <button class="sig-btn" data-sig="calc"><i data-lucide="calculator"></i> Calc · 75</button>
+    <button class="sig-btn on" data-sig="all" aria-pressed="true">All · <span id="sig-count-all">125</span></button>
+    <button class="sig-btn" data-sig="deck" aria-pressed="false"><i data-lucide="arrow-left-right"></i> Decks · <span id="sig-count-deck">20</span></button>
+    <button class="sig-btn" data-sig="chart" aria-pressed="false"><i data-lucide="chart-line"></i> Charts · <span id="sig-count-chart">30</span></button>
+    <button class="sig-btn" data-sig="calc" aria-pressed="false"><i data-lucide="calculator"></i> Calc · <span id="sig-count-calc">75</span></button>
   </div>
   <section id="pins-section" hidden>
     <h2 class="section-title">Pinned</h2>
@@ -67,7 +67,7 @@
   <div class="tool-layout">
     <form id="tool-form" autocomplete="off"></form>
     <div class="tool-side">
-      <section id="result-card" class="is-empty">
+      <section id="result-card" class="is-empty" tabindex="0" role="button" aria-live="polite" aria-label="Result — activate to copy">
         <div id="result-headline">—</div>
         <div id="result-unit"></div>
         <p id="result-note"></p>
@@ -93,7 +93,7 @@
     <button id="history-clear" class="pill-btn" hidden>Clear history</button>
   </div>
   <div id="history-list"></div>
-  <p id="history-empty" class="about" hidden>Nothing yet — results you calculate land here, same as the desktop app.</p>
+  <p id="history-empty" class="about" hidden>Nothing yet — press Save on a calculator to keep a result here. (Converters and date tools don't log history.)</p>
 </main>
 
 <main id="settings-view" hidden>
@@ -151,7 +151,7 @@
         <input id="prof-age" type="text" inputmode="numeric"></div>
     </div>
     <button id="prof-save" class="pill-btn" type="button">Save profile</button>
-    <p class="settings-note">Prefills the Body tools — BMI, BMR &amp; TDEE, Ideal Weight — until you've run them; a tool's own saved inputs always win. Shared with the desktop app.</p>
+    <p class="settings-note">Prefills the Body tools — BMI, BMR &amp; TDEE, Ideal Weight — until you've saved them; a tool's own saved inputs always win. Shared with the desktop app.</p>
   </section>
   <section class="settings-block" id="places-block" hidden>
     <h2 class="section-title">Saved places</h2>
